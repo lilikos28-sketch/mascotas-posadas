@@ -1108,6 +1108,7 @@ function Spec({ label, v, plain=false }){ return <div className="rounded-xl px-3
 
 /* ------------------------- Compartir (tarjeta) --------------------------- */
 /* Genera el afiche "SE BUSCA" como imagen (canvas) y lo comparte o descarga */
+function fechaAfiche(d){ const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(d||"")); return m?`${m[3]}/${m[2]}/${m[1]}`:(d||"-"); }
 async function generarAfiche(post){
   const W=1080, H=1350, dpr=1;
   const cv=document.createElement("canvas"); cv.width=W; cv.height=H;
@@ -1121,16 +1122,16 @@ async function generarAfiche(post){
   x.strokeStyle=col; x.lineWidth=10; x.strokeRect(24,24,W-48,H-48);
   // Encabezado
   x.fillStyle=col; x.fillRect(24,24,W-48,150);
-  x.fillStyle="#FFFFFF"; x.textAlign="center"; x.font="800 78px sans-serif";
-  x.fillText(titulo,W/2,120);
-  x.font="600 34px sans-serif"; x.fillText(label,W/2,160);
+  x.fillStyle="#FFFFFF"; x.textAlign="center"; x.font="800 70px sans-serif";
+  x.fillText(titulo,W/2,100);
+  x.font="700 30px sans-serif"; x.fillText(label,W/2,152);
   // Foto
   const boxY=200,boxH=560;
   const drawResto=()=>{
     if(post.legajo){ x.fillStyle=col; x.textAlign="center"; x.font="700 32px sans-serif"; x.fillText("Legajo "+fmtLegajo(post),W/2,boxY+boxH+42); }
     x.fillStyle="#12211C"; x.textAlign="center"; x.font="800 72px sans-serif";
     x.fillText((post.petName||post.species||"").toUpperCase(),W/2,boxY+boxH+108);
-    const rows=[["Especie",(post.species||"")+(post.sex?" · "+post.sex:"")],["Color",post.color||"-"],["Zona",ubicTxt(post)],["Fecha",post.date||"-"]];
+    const rows=[["Especie",(post.species||"")+(post.sex?" · "+post.sex:"")],["Color",post.color||"-"],["Zona",ubicTxt(post)],["Fecha",fechaAfiche(post.date)]];
     if(post.features)rows.push(["Señas",post.features]);
     let ry=boxY+boxH+168;
     x.font="400 36px sans-serif";
@@ -1146,7 +1147,8 @@ async function generarAfiche(post){
     x.fillStyle="#FFFFFF"; x.textAlign="center"; x.font="600 34px sans-serif";
     x.fillText(contactoTxt,W/2,cy+45);
     // Número de WhatsApp: ajustar tamaño para que SIEMPRE entre completo
-    const numTxt="WhatsApp "+(post.whatsapp||post.phone||"");
+    const tel=(post.whatsapp||post.phone||"").toString().trim();
+    const numTxt=tel?("WhatsApp "+tel):"Escribinos por Facebook o Instagram";
     let numFont=44; x.font="800 "+numFont+"px sans-serif";
     const maxAncho=W-220;
     while(x.measureText(numTxt).width>maxAncho && numFont>22){ numFont-=2; x.font="800 "+numFont+"px sans-serif"; }
@@ -1170,11 +1172,17 @@ async function generarAfiche(post){
   await new Promise((res)=>{
     if(post.photo){
       const img=new Image(); img.crossOrigin="anonymous";
-      img.onload=()=>{ // recorte tipo "cover"
-        const r=Math.max((W-160)/img.width,boxH/img.height);
+      img.onload=()=>{ // foto completa ("contain") sobre fondo difuminado: nunca se corta al animal
+        const bx=80, bw=W-160;
+        x.save(); x.beginPath(); x.roundRect(bx,boxY,bw,boxH,20); x.clip();
+        x.fillStyle="#1F2A26"; x.fillRect(bx,boxY,bw,boxH);
+        const rc=Math.max(bw/img.width,boxH/img.height);
+        try{ x.filter="blur(28px)"; }catch(e){}
+        x.globalAlpha=0.85; x.drawImage(img,bx+bw/2-img.width*rc/2,boxY+boxH/2-img.height*rc/2,img.width*rc,img.height*rc);
+        x.filter="none"; x.globalAlpha=1;
+        const r=Math.min(bw/img.width,boxH/img.height);
         const iw=img.width*r, ih=img.height*r;
-        x.save(); x.beginPath(); x.roundRect(80,boxY,W-160,boxH,20); x.clip();
-        x.drawImage(img,W/2-iw/2,boxY+boxH/2-ih/2,iw,ih); x.restore(); res();
+        x.drawImage(img,bx+bw/2-iw/2,boxY+boxH/2-ih/2,iw,ih); x.restore(); res();
       };
       img.onerror=()=>{ x.fillStyle=col+"22"; x.beginPath(); x.roundRect(80,boxY,W-160,boxH,20); x.fill(); x.font="220px serif"; x.textAlign="center"; x.fillText(post.emoji||"🐾",W/2,boxY+boxH/2+70); res(); };
       img.src=post.photo;
@@ -1196,9 +1204,12 @@ function ShareView({ post, go, flash }){
       const cv=await generarAfiche(post);
       const blob=await new Promise(r=>cv.toBlob(r,"image/png",0.92));
       const file=new File([blob],`mascota-${post.petName||post.id}.png`,{type:"image/png"});
+      let compartido=false;
       if(modo==="share" && navigator.canShare && navigator.canShare({files:[file]})){
-        await navigator.share({files:[file],title:"Mascotas Perdidas Misiones",text}); 
-      } else {
+        try{ await navigator.share({files:[file],title:"Mascotas Perdidas Misiones",text}); compartido=true; }
+        catch(err){ if(err&&err.name==="AbortError"){ compartido=true; } }
+      }
+      if(!compartido){
         const url=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download=file.name; a.click(); URL.revokeObjectURL(url);
         flash("Afiche descargado ✓");
       }
