@@ -140,7 +140,7 @@ function compressImage(file,maxDim=1280,quality=0.72){
 }
 /* --------------- Fotos: hasta 3 por publicación + encuadre ------------- */
 const MAX_FOTOS=3;
-const FOTO_W=1200, FOTO_H=900; // todas las fotos se guardan en 4:3, ya encuadradas
+const FOTO_W=1080, FOTO_H=810; // todas las fotos se guardan en 4:3, ya encuadradas
 const fotosDe=(p)=>{ if(!p)return []; const a=Array.isArray(p.photos)?p.photos.filter(Boolean):[]; if(a.length)return a.slice(0,MAX_FOTOS); return p.photo?[p.photo]:[]; };
 const subirFotos=(c,fotos)=>Promise.all((fotos||[]).map(f=>(f&&f.startsWith("data:"))?uploadPhoto(c,f):f));
 // Si la columna "fotos" todavía no existe en Supabase, se guarda igual (solo la principal)
@@ -168,15 +168,18 @@ const Local = {
   async get(k,f){ if(!hasStore())return f; try{const r=await window.storage.get(k);return r?JSON.parse(r.value):f;}catch{return f;} },
   async set(k,v){ if(!hasStore())return; try{await window.storage.set(k,JSON.stringify(v));}catch{} },
 };
-let _client=null;
+let _client=null, _clientP=null;
+// La librería de Supabase viaja con la app (mismo servidor) y empieza a bajar apenas abre la página
+const _sbModulo = CLOUD ? import("@supabase/supabase-js").catch(()=>null) : null;
 async function getClient(){
   if(!CLOUD)return null; if(_client)return _client;
-  if(!(window.supabase&&window.supabase.createClient)){
-    await new Promise((res)=>{const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2";s.onload=res;s.onerror=res;document.body.appendChild(s);setTimeout(res,7000);});
-  }
-  _client = (window.supabase&&window.supabase.createClient)?window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY):null;
-  return _client;
+  if(!_clientP)_clientP=(async()=>{ const m=await _sbModulo; _client=(m&&m.createClient)?m.createClient(SUPABASE_URL,SUPABASE_ANON_KEY):null; return _client; })();
+  return _clientP;
 }
+// Copia local de las últimas publicaciones: la segunda vez que alguien entra, aparecen al instante
+const CACHE_POSTS="mp_cache_posts_v1";
+const leerCachePosts=()=>{ try{ const a=JSON.parse(window.localStorage.getItem(CACHE_POSTS)||"[]"); return Array.isArray(a)?a:[]; }catch{ return []; } };
+const guardarCachePosts=(lista)=>{ try{ const liviana=lista.slice(0,40).map(({huella,...r})=>r).map(r=>({...r,photos:(r.photos||[]).filter(f=>typeof f==="string"&&f.startsWith("http")),photo:(typeof r.photo==="string"&&r.photo.startsWith("http"))?r.photo:null})); window.localStorage.setItem(CACHE_POSTS,JSON.stringify(liviana)); }catch{} };
 /* Mapeo fila <-> objeto de la app */
 const toRow = (p)=>({ owner_id:p.owner_id??null, type:p.type, status:p.status, pet_name:p.petName, species:p.species, sex:p.sex, age_approx:p.ageApprox, color:p.color, features:p.features, date:p.date, time:p.time, place:p.place, zona:p.zona, barrio:p.barrio, cp:p.cp, description:p.description, photo:p.photo, fb_url:esLinkFb(p.fbUrl)?p.fbUrl.trim():null, huella:p.huella, fotos:(p.photos&&p.photos.length)?p.photos.slice(0,MAX_FOTOS):(p.photo?[p.photo]:null), contact_name:p.contactName, phone:p.phone, whatsapp:p.whatsapp, reward:p.reward, lat:p.lat, lng:p.lng, precise_location:p.preciseLocation, recovered_at:p.recoveredAt, approved:p.approved, reported:p.reported, city:p.city, mascota_codigo:p.mascotaCodigo });
 const fromRow = (r)=>({ id:r.id, legajo:r.legajo, owner_id:r.owner_id, type:r.type, status:r.status, petName:r.pet_name, species:r.species, sex:r.sex, ageApprox:r.age_approx, color:r.color, features:r.features, date:r.date, time:r.time, place:r.place, zona:r.zona, barrio:r.barrio, cp:r.cp, description:r.description, photo:r.photo, fbUrl:r.fb_url||"", huella:r.huella||null, photos:(Array.isArray(r.fotos)&&r.fotos.length)?r.fotos:(r.photo?[r.photo]:[]), contactName:r.contact_name, phone:r.phone, whatsapp:r.whatsapp, reward:r.reward, lat:r.lat, lng:r.lng, preciseLocation:r.precise_location, recoveredAt:r.recovered_at, createdAt:r.created_at, approved:r.approved, reported:r.reported, city:r.city, mascotaCodigo:r.mascota_codigo, demo:false, emoji:EMO[r.species]||"🐾" });
@@ -328,7 +331,8 @@ function SvgMap({ markers, onMarkerClick, onPick, picked, height }){
 
 /* ================================ APP =================================== */
 export default function App(){
-  const [realPosts,setRealPosts]=useState([]);
+  const [cacheInicial]=useState(()=>{ try{ if(typeof window==="undefined"||window.location.search)return []; return leerCachePosts(); }catch{ return []; } });
+  const [realPosts,setRealPosts]=useState(cacheInicial);
   const [demoPosts,setDemoPosts]=useState([]); // publicaciones de ejemplo desactivadas
   const [reports,setReports]=useState([]);
   const [mensajes,setMensajes]=useState([]);
@@ -337,7 +341,7 @@ export default function App(){
   useEffect(()=>{ if(typeof window!=="undefined")window.__mpEsAdmin=CLOUD&&isAdmin(user); },[user]);
   useEffect(()=>{ const t=setTimeout(()=>{ try{ if(sessionStorage.getItem("mp:visita"))return; sessionStorage.setItem("mp:visita","1"); }catch{} registrarEvento("visita"); },4000); return ()=>clearTimeout(t); },[]);
   const [conn,setConn]=useState("pending"); // cloud | local | error | pending
-  const [ready,setReady]=useState(false);
+  const [ready,setReady]=useState(()=>cacheInicial.length>0);
   const [view,setView]=useState("home");
   const [newType,setNewType]=useState("lost");
   const [editPost,setEditPost]=useState(null);
@@ -381,15 +385,21 @@ export default function App(){
     window.addEventListener("popstate",onPop); return ()=>window.removeEventListener("popstate",onPop); },[]);
 
   const loadReal = async ()=>{
-    if(CLOUD){ try{ const c=await getClient(); if(!c){setConn("error");await loadLocal();return;} const {data,error}=await c.from("publicaciones").select("*").order("created_at",{ascending:false}); if(error)throw error; setRealPosts((data||[]).map(fromRow)); const rr=await c.from("reportes").select("*").order("created_at",{ascending:false}); setReports(((rr.data)||[]).map(r=>({id:r.id,postId:r.post_id,reason:r.reason,note:r.note,date:r.created_at,postName:r.post_name,barrio:r.barrio})));
-      try{ const lm=await c.from("lugares").select("*").order("created_at",{ascending:false}); setLugares((lm.data)||[]); }catch{}
-      try{ const mm=await c.from("mensajes").select("*").order("created_at",{ascending:false}); setMensajes((mm.data)||[]); }catch{}
-      setConn("cloud"); }catch{ setConn("error"); await loadLocal(); } }
+    if(CLOUD){ try{ const c=await getClient(); if(!c){setConn("error");await loadLocal();return;}
+      const [pub,rr]=await Promise.all([ c.from("publicaciones").select("*").order("created_at",{ascending:false}), c.from("reportes").select("*").order("created_at",{ascending:false}) ]);
+      if(pub.error)throw pub.error;
+      const mapeadas=(pub.data||[]).map(fromRow); setRealPosts(mapeadas); guardarCachePosts(mapeadas);
+      setReports(((rr.data)||[]).map(r=>({id:r.id,postId:r.post_id,reason:r.reason,note:r.note,date:r.created_at,postName:r.post_name,barrio:r.barrio})));
+      setConn("cloud");
+      // lo demás carga en segundo plano, sin hacer esperar a nadie
+      c.from("lugares").select("*").order("created_at",{ascending:false}).then(({data})=>setLugares(data||[]),()=>{});
+      c.from("mensajes").select("*").order("created_at",{ascending:false}).then(({data})=>setMensajes(data||[]),()=>{});
+    }catch{ setConn("error"); await loadLocal(); } }
     else { setConn("local"); await loadLocal(); }
   };
   const loadLocal = async ()=>{ setRealPosts(await Local.get(KEYS.posts,[])); setReports(await Local.get(KEYS.reports,[])); setLugares(await Local.get(KEYS.lugares,[])); setMensajes(await Local.get(KEYS.mensajes,[])); };
 
-  useEffect(()=>{ (async()=>{ setUser(await Auth.current()); await loadReal(); await loadMascotas(); setReady(true);
+  useEffect(()=>{ (async()=>{ await Promise.all([ Auth.current().then(setUser).catch(()=>{}), loadReal() ]); setReady(true); loadMascotas();
     if(CLOUD){ const c=await getClient(); if(c&&c.auth&&c.auth.onAuthStateChange){ c.auth.onAuthStateChange((_e,session)=>setUser(mapUser(session&&session.user))); } }
     // ¿Se abrió desde un QR? La URL trae ?m=CODIGO
     try{ const params=new URLSearchParams(window.location.search); const code=params.get("m"); if(code){ await abrirMascotaPorCodigo(code); } }catch{}
@@ -402,11 +412,8 @@ export default function App(){
   useEffect(()=>{ if(typeof document==="undefined")return; const f=()=>{ if(document.visibilityState==="visible")loadMascotas(); }; document.addEventListener("visibilitychange",f); const t=setInterval(f,120000); return ()=>{ document.removeEventListener("visibilitychange",f); clearInterval(t); }; },[]);
   const loadMascotas = async ()=>{
     if(CLOUD){ try{ const c=await getClient(); if(!c)return;
-      try{ const {data}=await c.from("mascotas").select("*").order("created_at",{ascending:false}); setMisMascotas(data||[]); }catch{}
-      try{ const {data}=await c.from("avistamientos").select("*").order("created_at",{ascending:false}); setAvistamientos(data||[]); }catch{}
-      try{ const {data}=await c.from("blog").select("*").order("created_at",{ascending:false}); setBlog(data||[]); }catch{}
-      try{ const {data}=await c.from("resenas").select("*").order("created_at",{ascending:false}); setResenas(data||[]); }catch{}
-      try{ const {data}=await c.from("colaboradores").select("*").order("created_at",{ascending:false}); setColabs(data||[]); }catch{}
+      const q=(t,set)=>c.from(t).select("*").order("created_at",{ascending:false}).then(({data})=>set(data||[]),()=>{});
+      await Promise.all([ q("mascotas",setMisMascotas), q("avistamientos",setAvistamientos), q("blog",setBlog), q("resenas",setResenas), q("colaboradores",setColabs) ]);
     }catch{} }
     else { setMisMascotas(await Local.get(KEYS.mascotas,[])); setAvistamientos(await Local.get(KEYS.avist,[])); setBlog(await Local.get(KEYS.blog,[])); }
   };
@@ -555,17 +562,8 @@ export default function App(){
 
   const requireAuthToPublish = CLOUD && !user;
 
-  if(!ready) return <div style={{background:C.bg,minHeight:480}} className="flex items-center justify-center"><PawPrint className="animate-pulse" color={C.brand}/></div>;
-  // Con 3 reportes o más, la publicación se oculta sola hasta que la administradora la revise
-  const reportesPorPost=reports.reduce((m,r)=>{ const k=String(r.postId); m[k]=(m[k]||0)+1; return m; },{});
-  const visible=posts.filter(p=>p.approved!==false&&(reportesPorPost[String(p.id)]||0)<3);
-  // Avisos que dejaron personas que escanearon el QR de MIS mascotas y que todavía no vi
-  const misCodigos=user?misMascotas.filter(m=>m.owner_id===user.id).map(m=>m.codigo):[];
-  const avisosNuevos=avistamientos.filter(a=>misCodigos.includes(a.mascota_codigo)&&(!avisosVistos[a.mascota_codigo]||new Date(a.created_at)>new Date(avisosVistos[a.mascota_codigo])));
-
-  return (
-    <div style={{background:C.bg,color:C.ink,fontFamily:"'Plus Jakarta Sans', system-ui, -apple-system, Segoe UI, Roboto, sans-serif"}} className="min-h-screen w-full">
-      {bienvenida&&<div className="fixed inset-0 z-[9999] overflow-y-auto" style={{background:C.bg}}>
+  const bienvenidaUI = bienvenida ? (
+<div className="fixed inset-0 z-[9999] overflow-y-auto" style={{background:C.bg}}>
         <div className="max-w-md mx-auto min-h-full relative pb-8">
           <div className="relative overflow-hidden text-center text-white px-6 pt-12" style={{height:340,background:"linear-gradient(160deg,#12927E 0%,"+C.brand+" 55%,"+C.brandDeep+" 100%)"}}>
             <PawPrint size={90} color="#fff" className="absolute" style={{left:-10,top:30,opacity:.1}}/>
@@ -600,7 +598,26 @@ export default function App(){
             <button onClick={()=>cerrarBienvenida()} className="block w-full text-center mt-3 text-[13.5px] font-bold" style={{color:C.brand}}>Entrar a la página →</button>
           </div>
         </div>
-      </div>}
+      </div>
+  ) : null;
+  const esqueleto=(<div style={{background:C.bg,color:C.ink,fontFamily:"'Plus Jakarta Sans', system-ui, -apple-system, Segoe UI, Roboto, sans-serif"}} className="min-h-screen w-full">
+    {bienvenidaUI}
+    <div className="max-w-md mx-auto px-4 pt-4">
+      <div className="flex items-center gap-2 mb-4"><div className="w-9 h-9 rounded-2xl flex items-center justify-center" style={{background:C.brand}}><PawPrint size={19} color="#fff"/></div><div className="font-extrabold text-[15px]">Mascotas Perdidas Misiones</div></div>
+      {[0,1,2].map(k=><div key={k} className="rounded-2xl mb-3 overflow-hidden animate-pulse" style={{background:C.surface,border:`1px solid ${C.line}`}}><div style={{height:150,background:C.brandSoft}}/><div className="p-3"><div className="h-3 rounded mb-2" style={{background:C.brandSoft,width:"55%"}}/><div className="h-3 rounded" style={{background:C.brandSoft,width:"80%"}}/></div></div>)}
+    </div>
+  </div>);
+  if(!ready) return esqueleto;
+  // Con 3 reportes o más, la publicación se oculta sola hasta que la administradora la revise
+  const reportesPorPost=reports.reduce((m,r)=>{ const k=String(r.postId); m[k]=(m[k]||0)+1; return m; },{});
+  const visible=posts.filter(p=>p.approved!==false&&(reportesPorPost[String(p.id)]||0)<3);
+  // Avisos que dejaron personas que escanearon el QR de MIS mascotas y que todavía no vi
+  const misCodigos=user?misMascotas.filter(m=>m.owner_id===user.id).map(m=>m.codigo):[];
+  const avisosNuevos=avistamientos.filter(a=>misCodigos.includes(a.mascota_codigo)&&(!avisosVistos[a.mascota_codigo]||new Date(a.created_at)>new Date(avisosVistos[a.mascota_codigo])));
+
+  return (
+    <div style={{background:C.bg,color:C.ink,fontFamily:"'Plus Jakarta Sans', system-ui, -apple-system, Segoe UI, Roboto, sans-serif"}} className="min-h-screen w-full">
+      {bienvenidaUI}
 
       <style>{`@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
         *{box-sizing:border-box}.mp-scroll::-webkit-scrollbar{height:6px}.leaflet-container{font:inherit}
@@ -956,7 +973,7 @@ function FotoEditor({ src, onDone, onCancel, flash }){
   const wheel=(e)=>{ const r=e.deltaY<0?1.08:1/1.08; setV(o=>fix({s:o.s*r,x:o.x*r,y:o.y*r})); };
   const zoomTo=(s)=>setV(o=>{ const r=s/o.s; return fix({s,x:o.x*r,y:o.y*r}); });
   const girar=()=>{ if(!img)return; const cv=document.createElement("canvas"); cv.width=img.height; cv.height=img.width; const x=cv.getContext("2d"); x.translate(cv.width/2,cv.height/2); x.rotate(Math.PI/2); x.drawImage(img,-img.width/2,-img.height/2); const im=new Image(); im.onload=()=>{setImg(im);setV({s:1,x:0,y:0});}; try{ im.src=cv.toDataURL("image/jpeg",0.9); }catch{ flash&&flash("No se pudo girar esta foto."); } };
-  const listo=()=>{ if(!img)return; setSaving(true); try{ const k=FOTO_W/bw, sc=cover*v.s*k; const cv=document.createElement("canvas"); cv.width=FOTO_W; cv.height=FOTO_H; const x=cv.getContext("2d"); x.fillStyle="#fff"; x.fillRect(0,0,FOTO_W,FOTO_H); x.imageSmoothingQuality="high"; const w=img.width*sc,h=img.height*sc; x.drawImage(img,FOTO_W/2+v.x*k-w/2,FOTO_H/2+v.y*k-h/2,w,h); onDone(cv.toDataURL("image/jpeg",0.82)); }catch{ setSaving(false); flash&&flash("No se pudo guardar el encuadre."); } };
+  const listo=()=>{ if(!img)return; setSaving(true); try{ const k=FOTO_W/bw, sc=cover*v.s*k; const cv=document.createElement("canvas"); cv.width=FOTO_W; cv.height=FOTO_H; const x=cv.getContext("2d"); x.fillStyle="#fff"; x.fillRect(0,0,FOTO_W,FOTO_H); x.imageSmoothingQuality="high"; const w=img.width*sc,h=img.height*sc; x.drawImage(img,FOTO_W/2+v.x*k-w/2,FOTO_H/2+v.y*k-h/2,w,h); onDone(cv.toDataURL("image/jpeg",0.8)); }catch{ setSaving(false); flash&&flash("No se pudo guardar el encuadre."); } };
   const sc=cover*v.s;
   return (
     <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4" style={{background:"rgba(10,18,15,.88)"}} role="dialog" aria-modal="true" aria-label="Acomodar foto">
