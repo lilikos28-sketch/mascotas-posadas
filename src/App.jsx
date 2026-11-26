@@ -351,6 +351,7 @@ export default function App(){
   const marcarAvisosVistos=(codigo)=>{ setAvisosVistos(prev=>{ const n={...prev,[codigo]:new Date().toISOString()}; try{ window.localStorage.setItem("mp_avisos_vistos",JSON.stringify(n)); }catch{} return n; }); };
   const [blog,setBlog]=useState([]);
   const [resenas,setResenas]=useState([]);
+  const [colabs,setColabs]=useState([]);
   const [qrMascota,setQrMascota]=useState(null);
   const [notaInicial,setNotaInicial]=useState(null);
   const [busquedaInicial,setBusquedaInicial]=useState("");
@@ -394,7 +395,7 @@ export default function App(){
     try{ const params=new URLSearchParams(window.location.search); const code=params.get("m"); if(code){ await abrirMascotaPorCodigo(code); } }catch{}
     // ¿Se abrió el enlace de una publicación compartida? La URL trae ?post=ID
     try{ const params=new URLSearchParams(window.location.search); const pid=params.get("post"); if(pid){ await abrirPublicacionPorId(pid); } }catch{}
-    try{ const params=new URLSearchParams(window.location.search); const nota=params.get("nota"); const v=params.get("v"); const buscar=params.get("buscar"); if(buscar){ setBusquedaInicial(buscar.slice(0,40)); setView("search"); try{ window.history.replaceState({v:"home"},"","/"); window.history.pushState({v:"search"},"",`/?buscar=${encodeURIComponent(buscar)}`); }catch{} return; } const dest=nota?"blog":v==="blog"?"blog":v==="registrar"?"registrar_mascota":v==="dni"?"dni_mascota":v==="historia"?"historia":v==="resenas"?"resenas":v==="refugios"?"refugios":null; if(dest){ if(nota)setNotaInicial(nota); setView(dest); try{ window.history.replaceState({v:"home"},"","/"); window.history.pushState({v:dest},"",nota?`/?nota=${encodeURIComponent(nota)}`:`/?v=${v}`); }catch{} } }catch{}
+    try{ const params=new URLSearchParams(window.location.search); const nota=params.get("nota"); const v=params.get("v"); const buscar=params.get("buscar"); if(buscar){ setBusquedaInicial(buscar.slice(0,40)); setView("search"); try{ window.history.replaceState({v:"home"},"","/"); window.history.pushState({v:"search"},"",`/?buscar=${encodeURIComponent(buscar)}`); }catch{} return; } const dest=nota?"blog":v==="blog"?"blog":v==="registrar"?"registrar_mascota":v==="dni"?"dni_mascota":v==="historia"?"historia":v==="resenas"?"resenas":v==="colaborar"?"colaborar":v==="refugios"?"refugios":null; if(dest){ if(nota)setNotaInicial(nota); setView(dest); try{ window.history.replaceState({v:"home"},"","/"); window.history.pushState({v:dest},"",nota?`/?nota=${encodeURIComponent(nota)}`:`/?v=${v}`); }catch{} } }catch{}
   })(); },[]);
 
   // Al volver a la página (por ejemplo, desde WhatsApp), se buscan avisos nuevos
@@ -405,6 +406,7 @@ export default function App(){
       try{ const {data}=await c.from("avistamientos").select("*").order("created_at",{ascending:false}); setAvistamientos(data||[]); }catch{}
       try{ const {data}=await c.from("blog").select("*").order("created_at",{ascending:false}); setBlog(data||[]); }catch{}
       try{ const {data}=await c.from("resenas").select("*").order("created_at",{ascending:false}); setResenas(data||[]); }catch{}
+      try{ const {data}=await c.from("colaboradores").select("*").order("created_at",{ascending:false}); setColabs(data||[]); }catch{}
     }catch{} }
     else { setMisMascotas(await Local.get(KEYS.mascotas,[])); setAvistamientos(await Local.get(KEYS.avist,[])); setBlog(await Local.get(KEYS.blog,[])); }
   };
@@ -490,6 +492,14 @@ export default function App(){
     if(conn==="cloud"){ try{ const c=await getClient(); const {error}=await c.from("resenas").insert(rec); if(error)throw error; return true; }catch{ flash("No se pudo enviar. Reintentá."); return false; } }
     return true;
   };
+  /* ---- Colaboradores: la gente se anota; la administradora aprueba y asigna rol y permisos (los permisos se activan a futuro) ---- */
+  const enviarColab=async(c0)=>{
+    const rec={ nombre:clean(c0.nombre,60), barrio:clean(c0.barrio,60), ayudas:(c0.ayudas||[]).filter(a=>COLAB_AYUDAS.some(x=>x[0]===a)), contacto:clean(c0.contacto,80), mensaje:cleanText(c0.mensaje,500), estado:"pendiente", rol:"colaborador", permisos:[] };
+    if(conn==="cloud"){ try{ const c=await getClient(); const {error}=await c.from("colaboradores").insert(rec); if(error)throw error; return true; }catch{ flash("No se pudo enviar. Reintentá."); return false; } }
+    return true;
+  };
+  const actualizarColab=async(id,patch)=>{ if(conn==="cloud"){ try{ const c=await getClient(); const {error}=await c.from("colaboradores").update(patch).eq("id",id); if(error)throw error; }catch{ flash("No se pudo guardar."); return; } } setColabs(prev=>prev.map(x=>x.id===id?{...x,...patch}:x)); };
+  const borrarColab=async(id)=>{ if(conn==="cloud"){ try{ const c=await getClient(); await c.from("colaboradores").delete().eq("id",id); }catch{} } setColabs(prev=>prev.filter(x=>x.id!==id)); };
   const moderarResena=async(id,aprobada)=>{ if(conn==="cloud"){ try{ const c=await getClient(); await c.from("resenas").update({aprobada}).eq("id",id); }catch{} } setResenas(prev=>prev.map(x=>x.id===id?{...x,aprobada}:x)); flash(aprobada?"Reseña publicada ✓":"Reseña oculta."); };
   const borrarResena=async(id)=>{ if(conn==="cloud"){ try{ const c=await getClient(); await c.from("resenas").delete().eq("id",id); }catch{} } setResenas(prev=>prev.filter(x=>x.id!==id)); };
 
@@ -630,6 +640,7 @@ export default function App(){
         {view==="business"&& <BusinessView go={go} />}
         {view==="contacto"&& <ContactoView go={go} onSend={enviarMensaje} />}
         {view==="historia"&& <HistoriaView go={go} onSend={enviarMensaje} />}
+        {view==="colaborar"&& <ColaborarView go={go} onSend={enviarColab} />}
         {view==="resenas"&& <ResenasView go={go} resenas={resenas.filter(r=>r.aprobada)} onSend={enviarResena} />}
         {view==="refugios"&& <RefugiosView go={go} />}
         {view==="blog"&& <BlogView go={go} flash={flash} notaInicial={notaInicial} entradas={[...blog,...BLOG_FIJO.filter(f=>!blog.some(b=>b.titulo===f.titulo))].filter(e=>!e.created_at||new Date(e.created_at)<=new Date()).sort((a,b)=>new Date(b.created_at)-new Date(a.created_at))} />}
@@ -642,11 +653,11 @@ export default function App(){
         {view==="auth"    && <AuthView onSignIn={onSignIn} onSignUp={onSignUp} onReset={onReset} onGoogle={Auth.google} go={go} />}
         {view==="costs"   && <CostsView go={go} conn={conn} />}
         {view==="profile" && <ProfileView posts={posts} go={go} user={user} conn={conn} onSignOut={onSignOut} onUpdateName={onUpdateName} />}
-        {view==="admin"   && (isAdmin(user) ? <AdminView mascotas={misMascotas} posts={posts} reports={reports} approve={approve} removePost={removePost} go={go} clearReport={clearReport} conn={conn} mensajes={mensajes} borrarMensaje={borrarMensaje} lugares={lugares} guardarLugar={guardarLugar} borrarLugar={borrarLugar} avistamientos={avistamientos} borrarAvistamiento={borrarAvistamiento} blog={blog} guardarBlog={guardarBlog} borrarBlog={borrarBlog} onPublicar={submitPost} guardarHuella={guardarHuella} resenas={resenas} moderarResena={moderarResena} borrarResena={borrarResena} /> : <AdminLocked go={go} />)}
+        {view==="admin"   && (isAdmin(user) ? <AdminView mascotas={misMascotas} posts={posts} reports={reports} approve={approve} removePost={removePost} go={go} clearReport={clearReport} conn={conn} mensajes={mensajes} borrarMensaje={borrarMensaje} lugares={lugares} guardarLugar={guardarLugar} borrarLugar={borrarLugar} avistamientos={avistamientos} borrarAvistamiento={borrarAvistamiento} blog={blog} guardarBlog={guardarBlog} borrarBlog={borrarBlog} onPublicar={submitPost} guardarHuella={guardarHuella} resenas={resenas} moderarResena={moderarResena} borrarResena={borrarResena} colabs={colabs} actualizarColab={actualizarColab} borrarColab={borrarColab} /> : <AdminLocked go={go} />)}
 
         <BottomNav view={view} go={go} />
         {guia && <GuiaView onClose={()=>setGuia(false)} />}
-        {!["new","admin","auth","registrar_mascota","mascota_publica","contacto","dni_mascota","historia","resenas"].includes(view) && <AyudaBot go={go} abrirGuia={()=>setGuia(true)} abrirNota={(id)=>{ setNotaInicial(id); go("blog"); }} />}
+        {!["new","admin","auth","registrar_mascota","mascota_publica","contacto","dni_mascota","historia","resenas","colaborar"].includes(view) && <AyudaBot go={go} abrirGuia={()=>setGuia(true)} abrirNota={(id)=>{ setNotaInicial(id); go("blog"); }} />}
 
         {toast && <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[999] px-4 py-2.5 rounded-full text-white text-sm font-medium shadow-lg" style={{background:C.ink,animation:"pop .25s ease"}}>{toast}</div>}
       {apoyo&&<div className="fixed inset-0 z-[900] flex items-end justify-center" style={{background:"rgba(0,0,0,.45)"}} onClick={()=>setApoyo(false)}><div className="w-full max-w-[480px] rounded-t-3xl p-5" style={{background:C.surface}} onClick={e=>e.stopPropagation()}>
@@ -766,7 +777,7 @@ function HomeView({ posts, go, conn, user, realPosts=[], abrirVacunas=()=>{} }){
       {/* Botones "Ayuda" y "Negocios amigos" ocultos temporalmente (a pedido). Para reactivarlos, quitar el comentario de abajo.
       <div className="mt-4 grid grid-cols-2 gap-2.5"><QuickCard ico={<Stethoscope size={18}/>} title="Ayuda" sub="Vets y refugios" onClick={()=>go("help")}/><QuickCard ico={<Store size={18}/>} title="Negocios amigos" sub="Comercios locales" onClick={()=>go("business")}/></div>
       */}
-      <a href={`https://wa.me/5493764108100?text=${encodeURIComponent("Hola, quiero trabajar con Mascotas Perdidas Misiones")}`} target="_blank" rel="noreferrer" className="mt-4 w-full rounded-2xl p-3.5 text-left flex items-center gap-3" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{background:C.brandSoft,color:C.brand}}><Mail size={18}/></div><div className="flex-1"><div className="font-bold text-sm">Trabajá con nosotros</div><div className="text-[11px]" style={{color:C.muted}}>Escribinos por WhatsApp y sumate a Mascotas Perdidas Misiones</div></div><ChevronRight size={16} color={C.muted}/></a>
+      <button onClick={()=>go("colaborar")} className="mt-4 w-full rounded-2xl p-3.5 text-left flex items-center gap-3" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{background:C.brandSoft,color:C.brand}}><Heart size={18}/></div><div className="flex-1"><div className="font-bold text-sm">Sumate como colaborador/a 🤝</div><div className="text-[11px]" style={{color:C.muted}}>Ayudá a que más mascotas vuelvan a casa</div></div><ChevronRight size={16} color={C.muted}/></button>
 
       <button onClick={()=>go("blog")} className="mt-2.5 w-full rounded-2xl p-3.5 text-left flex items-center gap-3" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{background:C.brandSoft,color:C.brand}}><BookOpen size={18}/></div><div className="flex-1"><div className="font-bold text-sm">Blog 📝</div><div className="text-[11px]" style={{color:C.muted}}>Historias, novedades y consejos de Mascotas Perdidas Misiones</div></div><ChevronRight size={16} color={C.muted}/></button>
       <button onClick={()=>go("resenas")} className="mt-2.5 w-full rounded-2xl p-3.5 text-left flex items-center gap-3" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="w-10 h-10 rounded-xl flex items-center justify-center text-lg" style={{background:C.brandSoft}}>⭐</div><div className="flex-1"><div className="font-bold text-sm">Dejanos tu reseña</div><div className="text-[11px]" style={{color:C.muted}}>Tu opinión ayuda a que más mascotas vuelvan a casa</div></div><ChevronRight size={16} color={C.muted}/></button>
@@ -2196,6 +2207,57 @@ function RefugiosView({ go }){
 
 /* ------------------- Reseñas de la comunidad ------------------- */
 const Estrellas=({n=0,size=16})=><span style={{color:"#E8A317",fontSize:size,letterSpacing:1}}>{"★".repeat(n)}<span style={{color:"#D9D9D9"}}>{"★".repeat(5-n)}</span></span>;
+/* ------------------- Sumar colaboradores (con roles y permisos a futuro) ------------------- */
+const COLAB_AYUDAS=[["difundir","Difundir avisos en mis redes y grupos"],["barrio","Estar atento/a a mascotas en mi barrio"],["transito","Hogar de tránsito para mascotas encontradas"],["traslados","Traslados o ayuda con movilidad"],["avisos","Cargar avisos de mi zona"],["contenido","Diseño, fotos o contenido para redes"],["vet","Soy veterinaria/o o trabajo con animales"]];
+const COLAB_ROLES=[["colaborador","Colaborador/a"],["zona","Referente de zona"],["moderador","Moderador/a"]];
+/* Permisos a futuro: hoy se guardan pero todavía NO activan nada en la app */
+const COLAB_PERMISOS=[["cargar_avisos","Cargar avisos"],["moderar_avisos","Revisar y aprobar avisos"],["escribir_blog","Escribir en el blog"],["difusion_oficial","Difusión oficial en redes"]];
+function ColaborarView({ go, onSend }){
+  const [f,setF]=useState({nombre:"",barrio:"",ayudas:[],contacto:"",mensaje:"",ok:false});
+  const [busy,setBusy]=useState(false); const [listo,setListo]=useState(false);
+  const set=(k,v)=>setF(p=>({...p,[k]:v}));
+  const toggle=(k)=>setF(p=>({...p,ayudas:p.ayudas.includes(k)?p.ayudas.filter(x=>x!==k):[...p.ayudas,k]}));
+  const puede=f.nombre.trim()&&f.contacto.trim().length>=4&&f.ayudas.length>0&&f.ok;
+  const enviar=async()=>{ if(!puede)return; setBusy(true); const r=await onSend(f); setBusy(false); if(r)setListo(true); };
+  return (<div className="px-4 pb-6"><Title back={()=>go("home")} title="Sumar colaborador/a" tag="FUNCIONAL"/>
+    <div className="rounded-2xl p-3.5 mb-3" style={{background:C.brandSoft}}>
+      <div className="font-extrabold text-sm" style={{color:C.brandDeep}}>Mascotas Perdidas Misiones se arma entre todos 🐾</div>
+      <p className="text-[12px] mt-1" style={{color:C.brandDeep}}>Si querés ayudar, anotate. Revisamos cada pedido y te escribimos por Facebook, Instagram o el contacto que dejes. Más adelante, quienes colaboren de forma constante van a poder tener permisos especiales (por ejemplo, cargar o revisar avisos de su zona).</p>
+    </div>
+    {listo?<div className="rounded-2xl p-5 text-center mb-4" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="w-14 h-14 rounded-full mx-auto flex items-center justify-center" style={{background:C.brandSoft}}><Check size={28} color={C.brand}/></div><h3 className="font-extrabold mt-2">¡Gracias por sumarte! 🤝</h3><p className="text-[13px] mt-1" style={{color:C.muted}}>Recibimos tu pedido. Lo revisamos y te escribimos pronto.</p><button onClick={()=>go("home")} className="mt-3 px-4 py-2.5 rounded-2xl font-bold text-white" style={{background:C.brand}}>Volver al inicio</button></div>:
+    <div className="rounded-2xl p-3.5 mb-4 space-y-3" style={{background:C.surface,border:`1px solid ${C.line}`}}>
+      <Field label="Tu nombre *"><input value={f.nombre} onChange={e=>set("nombre",e.target.value)} className="inp" maxLength={60} placeholder="Ej: Marta"/></Field>
+      <Field label="Barrio o localidad"><input value={f.barrio} onChange={e=>set("barrio",e.target.value)} className="inp" maxLength={60} placeholder="Ej: Villa Sarita, Posadas"/></Field>
+      <div><div className="text-[12px] font-semibold mb-1.5" style={{color:C.muted}}>¿Cómo te gustaría ayudar? * (podés marcar varias)</div>
+        <div className="space-y-1.5">{COLAB_AYUDAS.map(([k,l])=>(<button type="button" key={k} onClick={()=>toggle(k)} className="w-full text-left px-3 py-2.5 rounded-xl text-[13px] font-semibold flex items-center justify-between" style={{background:f.ayudas.includes(k)?C.brandSoft:C.bg,border:`1px solid ${f.ayudas.includes(k)?C.brand:C.line}`}}>{l}{f.ayudas.includes(k)&&<Check size={16} color={C.brand}/>}</button>))}</div></div>
+      <Field label="Cómo te contactamos * (Instagram, Facebook, WhatsApp o mail)"><input value={f.contacto} onChange={e=>set("contacto",e.target.value)} className="inp" maxLength={80} placeholder="Ej: @tuusuario o tu mail"/></Field>
+      <Field label="Algo más que quieras contarnos"><textarea value={f.mensaje} onChange={e=>set("mensaje",e.target.value)} rows={3} className="inp" maxLength={500} placeholder="Días y horarios que tenés, experiencia, ideas…"/></Field>
+      <label className="flex items-start gap-2 text-[12px]"><input type="checkbox" checked={f.ok} onChange={e=>set("ok",e.target.checked)} className="mt-0.5"/><span>Acepto que me contacten por los datos que dejé. Mis datos los ve solo la administración y no se publican.</span></label>
+      <button onClick={enviar} disabled={busy||!puede} className="w-full py-3 rounded-2xl font-bold text-white flex items-center justify-center gap-2" style={{background:puede?C.brand:C.line}}>{busy&&<Loader2 size={18} className="animate-spin"/>}Quiero colaborar</button>
+    </div>}
+  </div>);
+}
+function ColabAdmin({ colabs=[], actualizar, borrar }){
+  const [filtro,setFiltro]=useState("todos");
+  const lista=colabs.filter(x=>filtro==="todos"||x.estado===filtro);
+  const fmt=(d)=>{ try{ return new Date(d).toLocaleDateString("es-AR",{day:"numeric",month:"short"}); }catch{ return ""; } };
+  const estCol={pendiente:"#E19A0C",aprobado:C.found,pausado:C.muted};
+  const togglePerm=(x,k)=>{ const cur=Array.isArray(x.permisos)?x.permisos:[]; actualizar(x.id,{permisos:cur.includes(k)?cur.filter(y=>y!==k):[...cur,k]}); };
+  return (<div className="space-y-2.5 mb-2">
+    <div className="flex gap-2 overflow-x-auto mp-scroll">{[["todos","Todos"],["pendiente","Pendientes"],["aprobado","Aprobados"],["pausado","Pausados"]].map(([k,l])=><button key={k} onClick={()=>setFiltro(k)} className="shrink-0 px-3 py-1.5 rounded-xl text-[11px] font-bold" style={{background:filtro===k?C.ink:C.surface,color:filtro===k?"#fff":C.muted,border:`1px solid ${filtro===k?C.ink:C.line}`}}>{l}</button>)}</div>
+    <div className="rounded-xl p-2.5 text-[11px]" style={{background:"#FFF7E6",border:"1px solid #F3E1B5",color:"#7A5B14"}}>Los permisos que marques se guardan para más adelante: hoy todavía no activan nada en la app.</div>
+    {lista.length===0?<Empty text="Todavía no hay pedidos de colaboración. Cuando alguien se anote, aparece acá."/>:lista.map(x=>(<div key={x.id} className="rounded-2xl p-3" style={{background:C.surface,border:`1px solid ${x.estado==="aprobado"?C.found:C.line}`}}>
+      <div className="flex items-center justify-between gap-2"><div className="font-bold text-sm truncate">{x.nombre}{x.barrio?` · ${x.barrio}`:""}</div><span className="text-[10px] shrink-0 font-bold" style={{color:estCol[x.estado]||C.muted}}>{(x.estado||"pendiente").toUpperCase()}</span></div>
+      <div className="text-[12px] mt-1 break-words"><b>Contacto:</b> {x.contacto}</div>
+      <div className="flex flex-wrap gap-1 mt-1.5">{(x.ayudas||[]).map(a=><span key={a} className="text-[10px] font-bold px-2 py-0.5 rounded-full" style={{background:C.brandSoft,color:C.brandDeep}}>{(COLAB_AYUDAS.find(z=>z[0]===a)||[0,a])[1]}</span>)}</div>
+      {x.mensaje&&<div className="text-[12px] mt-1.5 whitespace-pre-line" style={{color:C.muted}}>{x.mensaje}</div>}
+      <div className="text-[10px] mt-1" style={{color:C.muted}}>{x.created_at?fmt(x.created_at):""}</div>
+      <div className="mt-2 flex items-center gap-2"><span className="text-[11px] font-bold" style={{color:C.muted}}>Rol:</span><Sel value={x.rol||"colaborador"} onChange={v=>actualizar(x.id,{rol:v})} options={COLAB_ROLES}/></div>
+      <div className="mt-2"><div className="text-[11px] font-bold mb-1" style={{color:C.muted}}>Permisos a futuro:</div><div className="flex flex-wrap gap-1.5">{COLAB_PERMISOS.map(([k,l])=>{ const on=(x.permisos||[]).includes(k); return <button key={k} onClick={()=>togglePerm(x,k)} className="px-2.5 py-1 rounded-lg text-[11px] font-bold" style={{background:on?C.brand:C.bg,color:on?"#fff":C.muted,border:`1px solid ${on?C.brand:C.line}`}}>{on?"✓ ":""}{l}</button>; })}</div></div>
+      <div className="flex gap-2 mt-2.5">{x.estado!=="aprobado"&&<button onClick={()=>actualizar(x.id,{estado:"aprobado"})} className="px-3 py-1.5 rounded-lg text-[11px] font-bold text-white" style={{background:C.found}}>Aprobar</button>}{x.estado==="aprobado"&&<button onClick={()=>actualizar(x.id,{estado:"pausado"})} className="px-3 py-1.5 rounded-lg text-[11px] font-bold text-white" style={{background:C.muted}}>Pausar</button>}<button onClick={()=>{ if(window.confirm("¿Borrar este pedido? No se puede deshacer."))borrar(x.id); }} className="px-3 py-1.5 rounded-lg text-[11px] font-bold" style={{background:C.bg,color:C.lost,border:`1px solid ${C.line}`}}>Borrar</button></div>
+    </div>))}
+  </div>);
+}
 function ResenasView({ go, resenas=[], onSend }){
   const [f,setF]=useState({nombre:"",estrellas:5,texto:"",ok:false});
   const [busy,setBusy]=useState(false); const [listo,setListo]=useState(false);
@@ -2339,7 +2401,7 @@ function Stat({ n, l }){ return <div className="rounded-2xl py-3 text-center" st
 
 /* ---------------------------- Administración ----------------------------- */
 function AdminLocked({ go }){ return <div className="px-4"><Title back={()=>go("home")} title="Administración" tag="FUNCIONAL"/><div className="rounded-2xl p-6 text-center" style={{background:C.surface,border:`1px solid ${C.line}`}}><Shield size={38} className="mx-auto" color={C.brand}/><p className="font-bold mt-2">Solo administradores</p><p className="text-[13px] mt-1" style={{color:C.muted}}>Ingresá con un email de la lista ADMIN_EMAILS para acceder.</p><button onClick={()=>go("auth")} className="mt-4 w-full py-3 rounded-2xl font-bold text-white" style={{background:C.brand}}>Ingresar</button></div></div>; }
-function AdminView({ mascotas=[], posts, reports, approve, removePost, go, clearReport, conn, mensajes=[], borrarMensaje, lugares=[], guardarLugar, borrarLugar, avistamientos=[], borrarAvistamiento, blog=[], guardarBlog, borrarBlog, onPublicar, guardarHuella, resenas=[], moderarResena, borrarResena }){
+function AdminView({ mascotas=[], posts, reports, approve, removePost, go, clearReport, conn, mensajes=[], borrarMensaje, lugares=[], guardarLugar, borrarLugar, avistamientos=[], borrarAvistamiento, blog=[], guardarBlog, borrarBlog, onPublicar, guardarHuella, resenas=[], moderarResena, borrarResena, colabs=[], actualizarColab, borrarColab }){
   const [tab,setTab]=useState("stats");const [fBarrio,setFBarrio]=useState("all"),[fStatus,setFStatus]=useState("all"),[fSp,setFSp]=useState("all");
   const real=posts;const total=real.length;const lost=real.filter(p=>p.type==="lost").length;const found=real.filter(p=>p.type==="found").length;const seen=real.filter(p=>p.type==="seen").length;const reunited=real.filter(p=>p.status==="reunited").length;const recovered=real.filter(p=>p.status==="reunited"||p.status==="found").length;const pct=total?Math.round(recovered/total*100):0;
   const byBarrio=BARRIO_LIST.map(b=>({b,n:real.filter(p=>p.barrio===b).length})).filter(x=>x.n).sort((a,b)=>b.n-a.n).slice(0,8);const maxB=Math.max(1,...byBarrio.map(x=>x.n));
@@ -2350,7 +2412,7 @@ function AdminView({ mascotas=[], posts, reports, approve, removePost, go, clear
       <Title back={()=>go("home")} title="Panel administrador" tag="FUNCIONAL"/>
       <a href={GA_URL} target="_blank" rel="noreferrer" className="mb-3 w-full rounded-2xl p-3 flex items-center gap-3 text-left" style={{background:`linear-gradient(135deg, ${C.brand}, ${C.brandDeep})`,color:"#fff"}}><div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{background:"rgba(255,255,255,.18)"}}><BarChart3 size={20}/></div><div className="flex-1"><div className="font-extrabold text-sm">Ver visitas en Google Analytics</div><div className="text-[11px] opacity-90">Quién entra, desde dónde y en tiempo real</div></div><ExternalLink size={16}/></a>
       {conn!=="cloud"&&<div className="rounded-2xl p-2.5 mb-2 text-[11px] flex items-center gap-1.5" style={{background:"#FFF7E6",border:"1px solid #F3E1B5",color:"#7A5B14"}}><CloudOff size={13}/> Modo local: la moderación afecta solo este dispositivo.</div>}
-      <div className="flex flex-wrap gap-2 mb-3">{[["stats","Estadísticas"],["fb","Desde Facebook"],["mascotas",`Mascotas${mascotas.length?` (${mascotas.length})`:""}`],["visitas","Visitas"],["mod","Moderación"],["reports",`Reportes${reports.length?` (${reports.length})`:""}`],["mensajes",`Mensajes${mensajes.length?` (${mensajes.length})`:""}`],["avistamientos",`Avistamientos${avistamientos.length?` (${avistamientos.length})`:""}`],["blog",`Blog${blog.length?` (${blog.length})`:""}`],["resenas",`Reseñas${resenas.filter(r=>!r.aprobada).length?` (${resenas.filter(r=>!r.aprobada).length} nuevas)`:""}`],["lugares","Lugares"],["estado","Estado"]].map(([k,l])=><button key={k} onClick={()=>setTab(k)} className="shrink-0 px-3 py-2 rounded-xl text-xs font-bold" style={{background:tab===k?C.ink:C.surface,color:tab===k?"#fff":C.muted,border:`1px solid ${tab===k?C.ink:C.line}`}}>{l}</button>)}</div>
+      <div className="flex flex-wrap gap-2 mb-3">{[["stats","Estadísticas"],["fb","Desde Facebook"],["mascotas",`Mascotas${mascotas.length?` (${mascotas.length})`:""}`],["visitas","Visitas"],["mod","Moderación"],["reports",`Reportes${reports.length?` (${reports.length})`:""}`],["mensajes",`Mensajes${mensajes.length?` (${mensajes.length})`:""}`],["avistamientos",`Avistamientos${avistamientos.length?` (${avistamientos.length})`:""}`],["blog",`Blog${blog.length?` (${blog.length})`:""}`],["resenas",`Reseñas${resenas.filter(r=>!r.aprobada).length?` (${resenas.filter(r=>!r.aprobada).length} nuevas)`:""}`],["colabs",`Colaboradores${colabs.filter(x=>x.estado==="pendiente").length?` (${colabs.filter(x=>x.estado==="pendiente").length} nuevos)`:""}`],["lugares","Lugares"],["estado","Estado"]].map(([k,l])=><button key={k} onClick={()=>setTab(k)} className="shrink-0 px-3 py-2 rounded-xl text-xs font-bold" style={{background:tab===k?C.ink:C.surface,color:tab===k?"#fff":C.muted,border:`1px solid ${tab===k?C.ink:C.line}`}}>{l}</button>)}</div>
 
       {tab==="visitas"&&<VisitasPanel conn={conn} posts={posts}/>}
       {tab==="fb"&&<FbRapidoAdmin onPublicar={onPublicar} go={go}/>}
@@ -2369,6 +2431,7 @@ function AdminView({ mascotas=[], posts, reports, approve, removePost, go, clear
         <div className="text-[13px] mt-1 whitespace-pre-line">{r.texto}</div>
         <div className="flex gap-2 mt-2"><button onClick={()=>moderarResena(r.id,!r.aprobada)} className="px-3 py-1.5 rounded-lg text-[11px] font-bold text-white" style={{background:r.aprobada?C.muted:C.found}}>{r.aprobada?"Ocultar":"Aprobar y publicar"}</button><button onClick={()=>borrarResena(r.id)} className="px-3 py-1.5 rounded-lg text-[11px] font-bold" style={{background:C.brandSoft,color:C.brandDeep}}>Borrar</button></div>
       </div>))}</div>)}
+      {tab==="colabs"&&<ColabAdmin colabs={colabs} actualizar={actualizarColab} borrar={borrarColab}/>}
       {tab==="blog"&&<BlogAdmin blog={blog} guardarBlog={guardarBlog} borrarBlog={borrarBlog}/>}
 
       {tab==="lugares"&&<LugaresAdmin lugares={lugares} guardarLugar={guardarLugar} borrarLugar={borrarLugar}/>}
