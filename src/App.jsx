@@ -373,7 +373,10 @@ export default function App(){
   const go=(v,extra)=>{ if(extra&&extra.post)setCurrent(extra.post); if(extra&&extra.type)setNewType(extra.type); if(extra&&"edit" in extra)setEditPost(extra.edit); setView(v); if(typeof window!=="undefined"){ window.scrollTo(0,0);
     try{ const post=(extra&&extra.post)||(v==="detail"||v==="share"?currentRef.current:null); const st={v,postId:post?post.id:null}; const url=(v==="detail"&&post&&!post.demo)?`/?post=${post.id}`:"/"; window.history.pushState(st,"",url); }catch{} } };
   // ===== Pantalla de BIENVENIDA (solo la primera visita, nunca en links compartidos) =====
-  const [bienvenida,setBienvenida]=useState(()=>{ try{ if(typeof window==="undefined")return false; if(window.location.search)return false; return !window.localStorage.getItem("mp_bienvenida_vista"); }catch{ return false; } });
+  const [bienvenida,setBienvenida]=useState(()=>{ try{ if(typeof window==="undefined")return false; const ps=new URLSearchParams(window.location.search); const rastreo=["fbclid","igshid","utm_source","utm_medium","utm_campaign","utm_content","utm_term","gclid","mibextid"]; for(const k of ps.keys()){ if(!rastreo.includes(k))return false; } return !window.localStorage.getItem("mp_bienvenida_vista"); }catch{ return false; } });
+  // Cinta corta para quien entra directo a una ficha (links de Facebook/Instagram): se puede cerrar y no vuelve
+  const [cintaVista,setCintaVista]=useState(()=>{ try{ return !!window.localStorage.getItem("mp_cinta_vista"); }catch{ return true; } });
+  const cerrarCinta=()=>{ try{ window.localStorage.setItem("mp_cinta_vista","1"); }catch{} setCintaVista(true); };
   const cerrarBienvenida=(v,extra)=>{ try{ window.localStorage.setItem("mp_bienvenida_vista","1"); }catch{} setBienvenida(false); if(v)go(v,extra); };
 
   // Botón "atrás" del celular o del navegador: vuelve a la pantalla anterior de la app
@@ -651,6 +654,7 @@ export default function App(){
         {view==="map"     && <MapView posts={visible} go={go} />}
         {view==="search"  && <SearchView posts={visible} go={go} qInicial={busquedaInicial} tipoInicial={busquedaInicial?"lost":"all"} />}
         {view==="new"     && (requireAuthToPublish ? <AuthGate go={go} /> : <NewView type={newType} setType={setNewType} onSubmit={submitPost} go={go} flash={flash} editPost={editPost} esAdmin={isAdmin(user)} misMascotas={misMascotas.filter(m=>!user||m.owner_id===user.id||m.owner_id==null)} />)}
+        {view==="detail" && !cintaVista && !bienvenida && (<div className="mx-4 mt-3 rounded-2xl p-3 flex items-start gap-2.5" style={{background:C.brandSoft,border:`1px solid ${C.line}`}}><PawPrint size={18} color={C.brand} className="shrink-0 mt-0.5"/><div className="flex-1 text-[12.5px] leading-snug"><b>Mascotas Perdidas Misiones</b> · Página gratuita y comunitaria para que las mascotas de Misiones vuelvan a casa.</div><button onClick={cerrarCinta} aria-label="Cerrar" className="shrink-0 text-[18px] leading-none px-1" style={{color:C.muted}}>×</button></div>)}
         {view==="detail"  && current && <DetailView post={current} all={visible} go={go} setStatus={setStatus} flash={flash} onReport={()=>setReportFor(current)} user={user} onDelete={removePost} />}
         {view==="share"   && current && <ShareView post={current} go={go} flash={flash} />}
         {view==="help"    && <HelpView go={go} lugares={lugares} />}
