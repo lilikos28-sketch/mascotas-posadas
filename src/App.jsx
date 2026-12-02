@@ -1126,6 +1126,7 @@ function PublishedView({ post, go, flash }){
 /* -------------------------------- Detalle -------------------------------- */
 function DetailView({ post, all, go, setStatus, flash, onReport, user, onDelete }){
   const t=TYPE[post.type],st=STATUS[post.status];
+  const [shareOpen,setShareOpen]=useState(false);
   const owner = !post.demo && user && post.owner_id && post.owner_id===user.id;
   const canManage = owner || isAdmin(user);
   const matches=useMemo(()=>post.status!=="reunited"?MatchEngine.rank(post,all):[],[post,all]);
@@ -1133,7 +1134,8 @@ function DetailView({ post, all, go, setStatus, flash, onReport, user, onDelete 
   const wa=()=>{registrarEvento("contacto_whatsapp",{post_id:post.id,barrio:post.barrio});const est=post.type==="lost"?"🔴 PERDIDA":post.type==="found"?"🟢 ENCONTRADA":"🟡 VISTA";const esp=post.species&&post.species!=="otro"?post.species:"mascota";const quien=post.petName?`${post.petName} (${esp})`:esp.charAt(0).toUpperCase()+esp.slice(1);const msg=`Hola 👋 Te escribo por tu publicación en Mascotas Perdidas Misiones:\n${est}: ${quien} en ${ubicTxt(post)}\n${linkPost(post)}\n\nCreo que tengo información que te puede servir.`;window.open(`https://wa.me/${waNum(post.whatsapp)}?text=${encodeURIComponent(msg)}`,"_blank");};
   return (
     <div>
-      <div className="relative"><Galeria post={post} h={300}/><button onClick={()=>go("home")} className="absolute top-3 left-3 w-10 h-10 rounded-full bg-white/95 flex items-center justify-center shadow"><ChevronLeft size={20}/></button><button onClick={()=>go("share",{post})} className="absolute top-3 right-3 w-10 h-10 rounded-full bg-white/95 flex items-center justify-center shadow"><Share2 size={18}/></button><div className="absolute bottom-3 left-3 px-3 py-1.5 rounded-full text-white text-xs font-bold" style={{background:t.dot}}><Punto e={t.ico} borde/> {t.label}</div></div>
+      {shareOpen&&<ShareSheet post={post} flash={flash} onClose={()=>setShareOpen(false)}/>}
+      <div className="relative"><Galeria post={post} h={300}/><button onClick={()=>go("home")} className="absolute top-3 left-3 w-10 h-10 rounded-full bg-white/95 flex items-center justify-center shadow"><ChevronLeft size={20}/></button><button onClick={()=>setShareOpen(true)} aria-label="Compartir" className="absolute top-3 right-3 w-10 h-10 rounded-full bg-white/95 flex items-center justify-center shadow"><Share2 size={18}/></button><div className="absolute bottom-3 left-3 px-3 py-1.5 rounded-full text-white text-xs font-bold" style={{background:t.dot}}><Punto e={t.ico} borde/> {t.label}</div></div>
       <div className="px-4 -mt-4 relative">
         <div className="rounded-3xl p-4" style={{background:C.surface,border:`1px solid ${C.line}`}}>
           <div className="flex items-start justify-between"><div>{fmtLegajo(post)&&<div className="text-[11px] font-extrabold mb-0.5" style={{color:C.brand}}>Legajo {fmtLegajo(post)}</div>}<h2 className="text-xl font-extrabold">{tituloPost(post)}</h2><div className="text-[13px] flex items-center gap-1 mt-0.5" style={{color:C.muted}}><MapPin size={13}/> {ubicTxt(post)}{post.cp?` (CP ${post.cp})`:""} <span className="opacity-70">· aprox.</span></div></div>{st.label!==t.label&&<span className="px-2.5 py-1 rounded-full text-[11px] font-bold text-white" style={{background:st.color}}>{st.label}</span>}</div>
@@ -1253,7 +1255,7 @@ async function generarAfiche(post){
   return cv;
 }
 
-function ShareView({ post, go, flash }){
+function useCompartirPost(post, flash){
   const t=TYPE[post.type];const link=linkPost(post);
   const [gen,setGen]=useState(false);
   const frase = fraseCompartir(post);
@@ -1277,6 +1279,10 @@ function ShareView({ post, go, flash }){
     }catch(e){ flash("No se pudo generar el afiche."); }
     setGen(false);
   };
+  return { t, link, gen, frase, text, share, afiche };
+}
+function ShareView({ post, go, flash }){
+  const { t, gen, frase, share, afiche } = useCompartirPost(post, flash);
   return (
     <div className="px-4">
       <Title back={()=>go("detail",{post})} title="Compartir alerta" tag="FUNCIONAL"/>
@@ -1288,6 +1294,32 @@ function ShareView({ post, go, flash }){
 
       <div className="mt-4 text-[12px] font-bold" style={{color:C.muted}}>O compartí el enlace:</div>
       <div className="grid grid-cols-4 gap-2 mt-2"><ShareBtn onClick={()=>share("wa")} label="WhatsApp" color={C.found} ico={<Phone size={17}/>}/><ShareBtn onClick={()=>share("fb")} label="Facebook" color="#1877F2" ico={<Share2 size={17}/>}/><ShareBtn onClick={()=>share("copy")} label="Copiar" color={C.brand} ico={<Copy size={17}/>}/><ShareBtn onClick={()=>share("native")} label="Compartir" color={C.ink} ico={<Send size={17}/>}/></div>
+    </div>
+  );
+}
+function ShareSheet({ post, flash, onClose }){
+  const { gen, share, afiche } = useCompartirPost(post, flash);
+  const t=TYPE[post.type];
+  return (
+    <div className="fixed inset-0 z-[950] flex items-end justify-center" style={{background:"rgba(0,0,0,.45)"}} onClick={onClose}>
+      <div className="w-full max-w-[480px] rounded-t-3xl p-4 pb-6" style={{background:C.surface}} onClick={e=>e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="font-extrabold text-base">Compartir a {post.petName||"esta mascota"}</h3>
+          <button onClick={onClose} aria-label="Cerrar" className="w-9 h-9 rounded-full flex items-center justify-center" style={{background:C.bg}}><X size={18}/></button>
+        </div>
+        <div className="text-[12px] font-bold mb-2" style={{color:C.muted}}>Afiche "SE BUSCA" con la foto</div>
+        <div className="grid grid-cols-2 gap-2">
+          <button onClick={()=>afiche("share")} disabled={gen} className="py-3.5 rounded-2xl font-bold text-white text-[13px] flex items-center justify-center gap-2" style={{background:t.dot}}>{gen?<Loader2 size={16} className="animate-spin"/>:<Camera size={16}/>} Enviar afiche</button>
+          <button onClick={()=>afiche("download")} disabled={gen} className="py-3.5 rounded-2xl font-bold text-[13px] flex items-center justify-center gap-2" style={{background:C.bg,border:`1px solid ${C.line}`}}><Copy size={16} color={C.brand}/> Descargar imagen</button>
+        </div>
+        <div className="text-[12px] font-bold mt-4 mb-2" style={{color:C.muted}}>Compartir el enlace</div>
+        <div className="grid grid-cols-4 gap-2">
+          <ShareBtn onClick={()=>share("wa")} label="WhatsApp" color={C.found} ico={<Phone size={17}/>}/>
+          <ShareBtn onClick={()=>share("fb")} label="Facebook" color="#1877F2" ico={<Share2 size={17}/>}/>
+          <ShareBtn onClick={()=>share("copy")} label="Copiar" color={C.brand} ico={<Copy size={17}/>}/>
+          <ShareBtn onClick={()=>share("native")} label="Más" color={C.ink} ico={<Send size={17}/>}/>
+        </div>
+      </div>
     </div>
   );
 }
