@@ -115,7 +115,7 @@ const compartirPost = (p,net)=>{ registrarEvento("compartir",{post_id:p&&!p.demo
 const telLocal = (s)=>{ let d=digits(s); if(d.startsWith("549"))d=d.slice(3); else if(d.startsWith("54"))d=d.slice(2); if(d.startsWith("0"))d=d.slice(1); return d; };
 const tituloPost = (p)=>{ if(p&&p.petName) return p.petName; const e=((p&&p.species)||"mascota").toString(); return e.charAt(0).toUpperCase()+e.slice(1)+" sin nombre"; };
 const fechaAR = (s)=>{ const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(s||""); return m?`${m[3]}/${m[2]}/${m[1]}`:(s||"—"); };
-const parecido = (n)=>n>=80?"Muy parecida":n>=50?"Parecida":"Algo parecida";
+const parecido = (n)=>n>=75?"Muy parecida":n>=50?"Parecida":"Algo parecida";
 const telValido = (s)=>{ const t=(s||"").toString().trim(); return /^[\d\s()+\-.]+$/.test(t) && telLocal(t).length===10; };
 const waNum = (s)=>{ const d=telLocal(s); return d.length===10 ? "549"+d : digits(s); };
 const maskPhone = (s)=>{const d=telLocal(s);return d?`${d.slice(0,4)} ••• ${d.slice(-2)}`:"—";};
@@ -202,45 +202,80 @@ const Auth = {
 const isAdmin = (user)=> CLOUD ? !!(user&&ADMIN_EMAILS.includes(user.email)) : true;
 
 /* --------------------- Motor de coincidencia (interfaz) ------------------ */
-/* ===== Comparación por foto: "huella visual" de cada mascota =====
-   Un modelo gratuito de Google (MediaPipe) corre SOLO en el panel admin y guarda la huella de cada foto
-   (unos 1000 números). Los visitantes solo comparan esos números: no descargan nada pesado. */
+/* ===== Comparación por foto (v2): "huella visual" del animal =====
+   v2: se detecta al animal en la foto (recorte), se calcula su huella con el modelo grande y gratuito de Google
+   (MediaPipe) y se promedia con la imagen espejada. Se guarda como "v2|<números>".
+   Las huellas viejas (v1: modelo chico sobre la foto completa) se siguen leyendo, pero NO se mezclan con las v2:
+   el panel admin las recalcula. Los visitantes solo comparan números: no descargan nada pesado. */
 const huellaPack=(v)=>{ let s=""; for(let i=0;i<v.length;i++){ const q=Math.max(-127,Math.min(127,Math.round(v[i]*127))); s+=String.fromCharCode(q&255); } return btoa(s); };
 const _huellaCache=new Map();
-const huellaVec=(str)=>{ if(!str)return null; if(_huellaCache.has(str))return _huellaCache.get(str); let v=null; try{ const t=atob(str); v=new Float32Array(t.length); for(let i=0;i<t.length;i++){ let c=t.charCodeAt(i); if(c>127)c-=256; v[i]=c/127; } }catch{ v=null; } _huellaCache.set(str,v); return v; };
-const huellaSim=(a,b)=>{ if(!a||!b||a.length!==b.length)return null; let d=0,na=0,nb=0; for(let i=0;i<a.length;i++){ d+=a[i]*b[i]; na+=a[i]*a[i]; nb+=b[i]*b[i]; } return d/Math.sqrt((na*nb)||1); };
-// similitud coseno → 0..100. Umbrales a calibrar con datos reales (ver panel admin → parecidos)
-const HUELLA_MIN=0.55, HUELLA_MAX=0.9;
-const huellaPuntaje=(sim)=>sim==null?null:Math.max(0,Math.min(100,Math.round((sim-HUELLA_MIN)/(HUELLA_MAX-HUELLA_MIN)*100)));
-let _emb=null;
-async function cargarEmbedder(){
+const huellaVec=(str)=>{ if(!str||typeof str!=="string")return null; if(_huellaCache.has(str))return _huellaCache.get(str); let v=null; try{ const v2=str.startsWith("v2|"); const partes=v2?str.slice(3).split("|"):[str]; const t=atob(partes[0]); v=new Float32Array(t.length); for(let i=0;i<t.length;i++){ let c=t.charCodeAt(i); if(c>127)c-=256; v[i]=c/127; } v.ver=v2?2:1; v.busy=partes[1]==="f"; }catch{ v=null; } _huellaCache.set(str,v); return v; };
+const huellaEsV2=(str)=>typeof str==="string"&&str.startsWith("v2|");
+const huellaSim=(a,b)=>{ if(!a||!b||a.length!==b.length||a.ver!==b.ver)return null; let d=0,na=0,nb=0; for(let i=0;i<a.length;i++){ d+=a[i]*b[i]; na+=a[i]*a[i]; nb+=b[i]*b[i]; } return d/Math.sqrt((na*nb)||1); };
+/* Calibrado con las 86 publicaciones reales (dic 2026): entre mascotas DISTINTAS de la misma especie la similitud v2
+   queda casi siempre por debajo de 0.33 (p95) y 0.45 (p99); las mismas mascotas cargadas dos veces dieron 0.48 a 0.79. */
+const HUELLA_UMBRAL={ 1:[0.55,0.9], 2:[0.30,0.70] };
+const huellaPuntaje=(sim,ver=2)=>{ if(sim==null)return null; const [mn,mx]=HUELLA_UMBRAL[ver]||HUELLA_UMBRAL[2]; return Math.max(0,Math.min(100,Math.round((sim-mn)/(mx-mn)*100))); };
+let _emb=null,_det=null,_modelos=null;
+async function cargarModelos(){
   if(_emb)return _emb;
-  const base="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
-  const M=await import(/* @vite-ignore */ base+"/vision_bundle.mjs");
-  const fs=await M.FilesetResolver.forVisionTasks(base+"/wasm");
-  const emb=await M.ImageEmbedder.createFromOptions(fs,{ baseOptions:{ modelAssetPath:"https://storage.googleapis.com/mediapipe-models/image_embedder/mobilenet_v3_small/float32/1/mobilenet_v3_small.tflite", delegate:"CPU" }, runningMode:"IMAGE", l2Normalize:true });
-  _emb=emb; return emb;
+  if(!_modelos)_modelos=(async()=>{
+    const base="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+    const M=await import(/* @vite-ignore */ base+"/vision_bundle.mjs");
+    const fs=await M.FilesetResolver.forVisionTasks(base+"/wasm");
+    const embP=M.ImageEmbedder.createFromOptions(fs,{ baseOptions:{ modelAssetPath:"https://storage.googleapis.com/mediapipe-models/image_embedder/mobilenet_v3_large/float32/1/mobilenet_v3_large.tflite", delegate:"CPU" }, runningMode:"IMAGE", l2Normalize:true });
+    // Detector de animales: si no carga, se usa la foto completa
+    const detP=M.ObjectDetector.createFromOptions(fs,{ baseOptions:{ modelAssetPath:"https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite", delegate:"CPU" }, scoreThreshold:0.2, maxResults:6, runningMode:"IMAGE", categoryAllowlist:["dog","cat","bird","horse","sheep","cow","teddy bear"] }).catch(()=>null);
+    _emb=await embP; _det=await detP; return _emb;
+  })().catch(e=>{ _modelos=null; throw e; });
+  return _modelos;
 }
+const cargarEmbedder=cargarModelos;
+const _lienzo=(src,sx,sy,sw,sh,max=320,flip=false)=>{ const k=Math.min(1,max/Math.max(sw,sh)); const c=document.createElement("canvas"); c.width=Math.max(8,Math.round(sw*k)); c.height=Math.max(8,Math.round(sh*k)); const x=c.getContext("2d"); if(flip){ x.translate(c.width,0); x.scale(-1,1); } x.drawImage(src,sx,sy,sw,sh,0,0,c.width,c.height); return c; };
+const _vecDe=(emb,c)=>{ const r=emb.embed(c); const v=r&&r.embeddings&&r.embeddings[0]&&r.embeddings[0].floatEmbedding; if(!v||!v.length)throw new Error("sin embedding"); return Array.from(v); };
 async function calcularHuella(src){
-  const emb=await cargarEmbedder();
+  const emb=await cargarModelos();
   const img=await new Promise((res,rej)=>{ const im=new Image(); im.crossOrigin="anonymous"; im.onload=()=>res(im); im.onerror=()=>rej(new Error("img")); im.src=src; });
-  const r=emb.embed(img); const v=r&&r.embeddings&&r.embeddings[0]&&r.embeddings[0].floatEmbedding; if(!v||!v.length)throw new Error("sin embedding");
-  const n=Math.sqrt(Array.prototype.reduce.call(v,(a,b)=>a+b*b,0))||1;
-  return huellaPack(Array.from(v,x=>x/n));
+  const full=_lienzo(img,0,0,img.naturalWidth,img.naturalHeight,480);
+  let crop=full;
+  if(_det){ try{ const ds=(_det.detect(full).detections)||[]; let best=null,bs=0; for(const t of ds){ const b=t.boundingBox; const s=t.categories[0].score*Math.sqrt(b.width*b.height); if(s>bs){ bs=s; best=b; } }
+    if(best&&best.width>40&&best.height>40){ const px=best.width*0.08,py=best.height*0.08; const x0=Math.max(0,best.originX-px),y0=Math.max(0,best.originY-py); const x1=Math.min(full.width,best.originX+best.width+px),y1=Math.min(full.height,best.originY+best.height+py); crop=_lienzo(full,x0,y0,x1-x0,y1-y0,320); } }catch{} }
+  const a=_vecDe(emb,crop), b=_vecDe(emb,_lienzo(crop,0,0,crop.width,crop.height,320,true));
+  const s=a.map((x,i)=>x+b[i]); const n=Math.sqrt(s.reduce((p,q)=>p+q*q,0))||1;
+  // Foto "cargada" (flyer, texto, collage): mucho borde. Se marca para pedirle más parecido y evitar falsas coincidencias.
+  let busy=false; try{ const c=document.createElement("canvas"); c.width=64; c.height=64; const g=c.getContext("2d"); g.drawImage(full,0,0,64,64); const px=g.getImageData(0,0,64,64).data; let e=0; for(let y=0;y<63;y++)for(let x=0;x<63;x++){ const i=(y*64+x)*4; e+=Math.abs(px[i]-px[i+4]); } busy=e/4000>=30; }catch{}
+  return "v2|"+huellaPack(s.map(x=>x/n))+(busy?"|f":"");
 }
-const huellaSegura=async(src)=>{ try{ if(!src)return null; return await Promise.race([calcularHuella(src),new Promise((_,rej)=>setTimeout(()=>rej(new Error("tiempo")),15000))]); }catch{ return null; } };
+const huellaSegura=async(src,ms=25000)=>{ try{ if(!src)return null; return await Promise.race([calcularHuella(src),new Promise((_,rej)=>setTimeout(()=>rej(new Error("tiempo")),ms))]); }catch{ return null; } };
+// Con datos móviles lentos o ahorro de datos, la huella no se calcula al publicar: la completa el panel admin
+const redLiviana=()=>{ try{ const c=navigator.connection; return !!(c&&(c.saveData||/(^|-)(2g|3g)$/.test(c.effectiveType||""))); }catch{ return false; } };
+const huellaPublicar=async(src,user)=>((redLiviana()&&!isAdmin(user))?null:await huellaSegura(src));
+const _diasEntre=(a,b)=>{ const ta=Date.parse(a),tb=Date.parse(b); return (isNaN(ta)||isNaN(tb))?null:(tb-ta)/86400000; };
 const MatchEngine = {
   visionHook:null,
-  attributeScore(a,b){ let s=0,m=0;const add=(w,ok)=>{m+=w;if(ok)s+=w;};
-    add(35,a.species===b.species);const ac=(a.color||"").toLowerCase(),bc=(b.color||"").toLowerCase();
-    add(25,ac.split(/\s|y/).some(t=>t.length>2&&bc.includes(t)));add(15,a.sex&&a.sex===b.sex);add(15,a.barrio===b.barrio);
-    const fa=(a.features||"").toLowerCase(),fb=(b.features||"").toLowerCase();add(10,fa&&fb&&fa.split(/\W+/).some(t=>t.length>3&&fb.includes(t)));return Math.round(s/m*100); },
-  // Una perdida se compara con encontradas/avistadas, y al revés. Si hay huella de foto en ambas, la foto pesa más.
-  rank(target,cands){ const tv=huellaVec(target.huella); const opp=target.type==="lost"?["found","seen"]:["lost"];
+  // Datos escritos: solo cuenta lo que está cargado en AMBAS publicaciones (lo que falta no penaliza)
+  attributeScore(a,b){ let s=0,m=0; const add=(w,ok)=>{ m+=w; if(ok)s+=w; };
+    const ac=(a.color||"").toLowerCase(),bc=(b.color||"").toLowerCase();
+    if(ac&&bc)add(45,ac.split(/\s|,|\/|y/).some(t=>t.length>2&&bc.includes(t)));
+    if(a.sex&&b.sex)add(20,a.sex===b.sex);
+    const fa=(a.features||"").toLowerCase(),fb=(b.features||"").toLowerCase();
+    if(fa&&fb)add(35,fa.split(/\W+/).some(t=>t.length>3&&fb.includes(t)));
+    return m?Math.round(s/m*100):null; },
+  // Zona: distancia real si hay mapa; si no, el barrio
+  geoScore(a,b){ if(a.lat&&a.lng&&b.lat&&b.lng){ const d=haversine([a.lat,a.lng],[b.lat,b.lng]); return {score:Math.max(0,Math.round(100*(1-(d-1)/24))),km:d}; }
+    if(a.barrio&&b.barrio)return {score:a.barrio===b.barrio?85:25,km:null}; return {score:null,km:null}; },
+  // Tiempo: una encontrada/vista aparece después (o el mismo día) de que se perdió
+  timeScore(lost,other){ const d=_diasEntre(lost.date||lost.createdAt,other.date||other.createdAt); if(d==null)return null;
+    if(d<-2)return 20; if(d<=7)return 100; if(d<=30)return Math.round(100-(d-7)/23*60); return 25; },
+  // Una perdida se compara con encontradas/avistadas, y al revés. La foto es lo que más pesa; zona y tiempo ordenan.
+  rank(target,cands,soloFuertes=false){ const tv=huellaVec(target.huella); const opp=target.type==="lost"?["found","seen"]:["lost"];
     return cands.filter(p=>opp.includes(p.type)&&p.id!==target.id&&p.status!=="reunited"&&(!p.species||!target.species||p.species===target.species))
-    .map(p=>{ const a=this.attributeScore(target,p); const sim=tv?huellaSim(tv,huellaVec(p.huella)):null; const vs=huellaPuntaje(sim); const score=vs==null?a:Math.round(a*0.4+vs*0.6);
-      return {post:p,score,visualScore:vs,sim,distanceKm:target.lat&&p.lat?haversine([target.lat,target.lng],[p.lat,p.lng]):null,ago:p.createdAt}; })
-    .filter(m=>m.visualScore!=null?(m.visualScore>=55||m.score>=60):m.score>=45).sort((a,b)=>b.score-a.score).slice(0,4); },
+    .map(p=>{ const attr=this.attributeScore(target,p); const g=this.geoScore(target,p); const lost=target.type==="lost"?target:p; const other=target.type==="lost"?p:target; const tm=this.timeScore(lost,other);
+      const pv=tv?huellaVec(p.huella):null; const sim=(tv&&pv)?huellaSim(tv,pv):null; const vs=huellaPuntaje(sim,tv&&tv.ver);
+      const part=[]; if(vs!=null)part.push([0.60,vs]); if(g.score!=null)part.push([vs!=null?0.20:0.35,g.score]); if(attr!=null)part.push([vs!=null?0.12:0.45,attr]); if(tm!=null)part.push([vs!=null?0.08:0.20,tm]);
+      const w=part.reduce((a,x)=>a+x[0],0); let score=w?Math.round(part.reduce((a,x)=>a+x[0]*x[1],0)/w):0; if(vs==null)score=Math.min(score,70); // sin foto comparable nunca es "muy parecida"
+      return {post:p,score,visualScore:vs,sim,busy:!!((tv&&tv.busy)||(pv&&pv.busy)),distanceKm:g.km,ago:p.createdAt}; })
+    .filter(m=>m.visualScore!=null?(m.visualScore>=30&&m.score>=(soloFuertes?60:45)&&(!m.busy||m.sim>=0.6)):(!soloFuertes&&m.score>=55)).sort((a,b)=>b.score-a.score).slice(0,4); },
 };
 
 /* ----------------------------- Datos DEMO -------------------------------- */
@@ -353,6 +388,7 @@ export default function App(){
   const [avistamientos,setAvistamientos]=useState([]);
   const [avisosVistos,setAvisosVistos]=useState(()=>{ try{ return JSON.parse(window.localStorage.getItem("mp_avisos_vistos")||"{}"); }catch{ return {}; } });
   const marcarAvisosVistos=(codigo)=>{ setAvisosVistos(prev=>{ const n={...prev,[codigo]:new Date().toISOString()}; try{ window.localStorage.setItem("mp_avisos_vistos",JSON.stringify(n)); }catch{} return n; }); };
+  const [coincVistas,setCoincVistas]=useState(()=>{ try{ return JSON.parse(window.localStorage.getItem("mp_coinc_vistas")||"{}"); }catch{ return {}; } });
   const [blog,setBlog]=useState([]);
   const [resenas,setResenas]=useState([]);
   const [colabs,setColabs]=useState([]);
@@ -447,14 +483,14 @@ export default function App(){
     let aprobada=true;
     if(p.photo){ const otras=realPosts.filter(x=>x.photo&&typeof x.photo==="string"&&x.photo.startsWith("http")&&(!user||x.owner_id!==user.id)); const rv=await revisarFoto(p.photo,otras); if(!rv.animal||rv.repetida){ aprobada=false; flash(rv.repetida?"Tu publicación quedó en revisión: la foto ya aparece en otra publicación. La aprobamos a la brevedad.":"Tu publicación quedó en revisión porque no detectamos un animal en la foto. La aprobamos a la brevedad."); } }
     const partial={ ...p, city:"posadas", approved:aprobada, reported:false, recoveredAt:null, status:p.type==="found"?"found":p.type==="lost"?"lost":"searching", emoji:EMO[p.species]||"🐾", owner_id:(user&&user.id)||(conn==="cloud"?null:"local"), contactName:(user&&user.name)||"Vecino/a" };
-    if(conn==="cloud"){ try{ const c=await getClient(); const fotosP=fotosDe(p); const huella=await huellaSegura(fotosP[0]); const photos=await subirFotos(c,fotosP); const photo=photos[0]||null; const row=toRow({...partial,photo,photos,huella}); let {data,error}=await c.from("publicaciones").insert(row).select().single(); if(error&&esErrorFotos(error))({data,error}=await c.from("publicaciones").insert(sinFotos(row)).select().single()); if(error)throw error; const np=fromRow(data); setRealPosts(prev=>[np,...prev]); setCurrent(np); return np; }catch(e){ flash("No se pudo guardar en la nube."); return null; } }
+    if(conn==="cloud"){ try{ const c=await getClient(); const fotosP=fotosDe(p); const photos=await subirFotos(c,fotosP); const photo=photos[0]||null; const row=toRow({...partial,photo,photos,huella:null}); let {data,error}=await c.from("publicaciones").insert(row).select().single(); if(error&&esErrorFotos(error))({data,error}=await c.from("publicaciones").insert(sinFotos(row)).select().single()); if(error)throw error; const np=fromRow(data); setRealPosts(prev=>[np,...prev]); setCurrent(np); huellaPublicar(fotosP[0],user).then(h=>{ if(h)guardarHuella(np.id,h); }); return np; }catch(e){ flash("No se pudo guardar en la nube."); return null; } }
     const id=Math.max(1000,...realPosts.filter(x=>typeof x.id==="number").map(x=>x.id))+1; const np={...partial,id,createdAt:new Date().toISOString()}; const next=[np,...realPosts]; setRealPosts(next); Local.set(KEYS.posts,next); setCurrent(np); return np;
   };
   const guardarHuella=async(id,huella)=>{ try{ const c=await getClient(); const {error}=await c.from("publicaciones").update({huella}).eq("id",id); if(error)throw error; setRealPosts(prev=>prev.map(x=>x.id===id?{...x,huella}:x)); return true; }catch{ return false; } };
   const updatePost=async(id,fields)=>{
     const existing=realPosts.find(x=>x.id===id); if(!existing){flash("Solo podés editar tus publicaciones.");return null;}
     const merged={...existing,...fields};
-    if(conn==="cloud"){ try{ const c=await getClient(); const fotosM=fotosDe(merged); const cambio=!(fotosM[0]&&fotosM[0]===existing.photo); const huella=cambio?await huellaSegura(fotosM[0]):existing.huella; const photos=await subirFotos(c,fotosM); const photo=photos[0]||null; const row=toRow({...merged,photo,photos,huella}); let {data,error}=await c.from("publicaciones").update(row).eq("id",id).select().single(); if(error&&esErrorFotos(error))({data,error}=await c.from("publicaciones").update(sinFotos(row)).eq("id",id).select().single()); if(error)throw error; const np=fromRow(data); setRealPosts(prev=>prev.map(x=>x.id===id?np:x)); setCurrent(np); return np; }catch{ flash("No se pudo actualizar."); return null; } }
+    if(conn==="cloud"){ try{ const c=await getClient(); const fotosM=fotosDe(merged); const cambio=!(fotosM[0]&&fotosM[0]===existing.photo); const huella=cambio?null:existing.huella; const photos=await subirFotos(c,fotosM); const photo=photos[0]||null; const row=toRow({...merged,photo,photos,huella}); let {data,error}=await c.from("publicaciones").update(row).eq("id",id).select().single(); if(error&&esErrorFotos(error))({data,error}=await c.from("publicaciones").update(sinFotos(row)).eq("id",id).select().single()); if(error)throw error; const np=fromRow(data); setRealPosts(prev=>prev.map(x=>x.id===id?np:x)); setCurrent(np); if(cambio)huellaPublicar(fotosM[0],user).then(h=>{ if(h)guardarHuella(id,h); }); return np; }catch{ flash("No se pudo actualizar."); return null; } }
     const next=realPosts.map(x=>x.id===id?merged:x); setRealPosts(next); Local.set(KEYS.posts,next); setCurrent(merged); return merged;
   };
   const submitPost=async(payload)=>{ if(payload.__edit)return await updatePost(payload.id,payload.fields); const np=await createPost(payload); if(np)registrarEvento("publicar",{post_id:np.id,barrio:np.barrio}); return np; };
@@ -616,6 +652,9 @@ export default function App(){
   const visible=posts.filter(p=>p.approved!==false&&(reportesPorPost[String(p.id)]||0)<3);
   // Avisos que dejaron personas que escanearon el QR de MIS mascotas y que todavía no vi
   const misCodigos=user?misMascotas.filter(m=>m.owner_id===user.id).map(m=>m.codigo):[];
+  // Posibles coincidencias fuertes (foto + zona + tiempo) para MIS publicaciones, que todavía no vi
+  const coincNuevas=useMemo(()=>{ if(!user)return []; const mias=realPosts.filter(x=>x.owner_id===user.id&&x.status!=="reunited"&&x.huella); const out=[]; for(const m of mias){ for(const r of MatchEngine.rank(m,realPosts,true)){ const k=m.id+":"+r.post.id; if(!coincVistas[k])out.push({mia:m,otra:r.post,score:r.score,k}); } } return out; },[user,realPosts,coincVistas]);
+  const marcarCoincVistas=(idMia)=>{ setCoincVistas(prev=>{ const n={...prev}; coincNuevas.filter(c=>c.mia.id===idMia).forEach(c=>{ n[c.k]=true; }); try{ window.localStorage.setItem("mp_coinc_vistas",JSON.stringify(n)); }catch{} return n; }); };
   const avisosNuevos=avistamientos.filter(a=>misCodigos.includes(a.mascota_codigo)&&(!avisosVistos[a.mascota_codigo]||new Date(a.created_at)>new Date(avisosVistos[a.mascota_codigo])));
 
   return (
@@ -646,9 +685,10 @@ export default function App(){
         .inp{width:100%;padding:11px 13px;border-radius:14px;border:1px solid ${C.line};background:${C.surface};font-size:14px;outline:none;color:${C.ink}}`}</style>
 
       <div className="mx-auto max-w-[480px] md:max-w-[680px] relative pb-24" style={{background:C.bg}}>
-        <Header abrirGuia={()=>setGuia(true)} abrirApoyo={()=>setApoyo(true)} go={go} count={avisosNuevos.length} conn={conn} />
+        <Header abrirGuia={()=>setGuia(true)} abrirApoyo={()=>setApoyo(true)} go={go} count={avisosNuevos.length+coincNuevas.length} conn={conn} />
 
         {view==="home" && avisosNuevos.length>0 && (<button onClick={()=>go("mis_mascotas")} className="mx-4 mt-3 w-[calc(100%-2rem)] rounded-2xl p-3.5 flex items-center gap-3 text-left text-white" style={{background:C.lost}}><Bell size={22} className="shrink-0"/><div className="flex-1"><div className="font-extrabold text-[14px]">¡Tenés {avisosNuevos.length} aviso{avisosNuevos.length>1?"s":""} nuevo{avisosNuevos.length>1?"s":""}!</div><div className="text-[12px] opacity-95">Alguien escaneó el QR de tu mascota. Tocá para ver dónde la vieron.</div></div><ChevronRight size={18}/></button>)}
+        {view==="home" && coincNuevas.length>0 && (<button onClick={()=>{ const c=coincNuevas[0]; marcarCoincVistas(c.mia.id); go("detail",{post:c.mia}); }} className="mx-4 mt-3 w-[calc(100%-2rem)] rounded-2xl p-3.5 flex items-center gap-3 text-left text-white" style={{background:C.reunited}}><Sparkles size={22} className="shrink-0"/><div className="flex-1"><div className="font-extrabold text-[14px]">¡Posible coincidencia para {coincNuevas[0].mia.petName||"tu publicación"}!</div><div className="text-[12px] opacity-95">Encontramos una publicación parecida a la tuya, por foto, zona y fecha. Tocá para verla.</div></div><ChevronRight size={18}/></button>)}
         {view==="home" && user && <BannerVacunas urgentes={vacunasUrgentes(misMascotas.filter(m=>m.owner_id===user.id))} onOpen={(m)=>{setVacMascota(m);go("vacunas");}} />}
         {view==="home"    && <HomeView posts={visible} go={go} conn={conn} user={user} realPosts={realPosts} abrirVacunas={()=>{ const mias=user?misMascotas.filter(m=>m.owner_id===user.id):[]; if(mias.length===1){ setVacMascota(mias[0]); go("vacunas"); } else { go("mis_mascotas"); } }} />}
         {view==="map"     && <MapView posts={visible} go={go} />}
@@ -1152,7 +1192,7 @@ function DetailView({ post, all, go, setStatus, flash, onReport, user, onDelete 
         {post.fbUrl&&<a href={post.fbUrl} target="_blank" rel="noreferrer" onClick={()=>registrarEvento("contacto_facebook",{post_id:post.id,barrio:post.barrio})} className="mt-3 w-full py-3.5 rounded-2xl font-bold text-white flex items-center justify-center gap-2" style={{background:"#1877F2"}}><FbIcon size={18} color="#fff"/> Contactar en Facebook</a>}
         {telValido(post.whatsapp)&&<button onClick={wa} className="mt-3 w-full py-3.5 rounded-2xl font-bold text-white flex items-center justify-center gap-2" style={{background:C.found}}><Phone size={18}/> Contactar por WhatsApp</button>}
 
-        {matches.length>0&&(<div className="mt-4"><div className="flex items-center gap-2 font-extrabold text-sm"><Sparkles size={16} color={C.reunited}/> Posibles coincidencias <Tag t="PARCIAL"/></div><p className="text-[11px] mb-2" style={{color:C.muted}}>Sugerencias por foto y características. No es una identificación segura: confirmá con quien publicó.</p><div className="space-y-2">{matches.map(({post:p,score,distanceKm,ago,visualScore})=>(<button key={p.id} onClick={()=>go("detail",{post:p})} className="w-full flex items-center gap-3 p-2.5 rounded-2xl text-left" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="w-14 h-14 rounded-xl overflow-hidden shrink-0"><Thumb post={p} h={56}/></div><div className="flex-1 min-w-0"><div className="text-[10px] font-bold" style={{color:TYPE[p.type].dot}}><Punto e={TYPE[p.type].ico}/> Posible coincidencia · {TYPE[p.type].label}</div><div className="font-bold text-sm truncate">{p.petName||p.species} · {ubicTxt(p)}</div><div className="text-[11px] flex items-center gap-2" style={{color:C.muted}}>{distanceKm!=null&&<span className="flex items-center gap-0.5"><Ruler size={10}/> {distanceKm<0.2?"misma zona":`${distanceKm.toFixed(1)} km`}</span>}<span className="flex items-center gap-0.5"><Clock size={10}/> {timeAgo(ago)}</span></div></div><div className="text-right shrink-0"><div className="font-extrabold text-[12px]" style={{color:C.reunited}}>{parecido(score)}</div>{visualScore!=null&&visualScore>=80&&<div className="text-[10px] font-bold" style={{color:C.reunited}}>📸 foto muy similar</div>}</div></button>))}</div></div>)}
+        {matches.length>0&&(<div className="mt-4"><div className="flex items-center gap-2 font-extrabold text-sm"><Sparkles size={16} color={C.reunited}/> Posibles coincidencias <Tag t="PARCIAL"/></div><p className="text-[11px] mb-2" style={{color:C.muted}}>Sugerencias por foto y características. No es una identificación segura: confirmá con quien publicó.</p><div className="space-y-2">{matches.map(({post:p,score,distanceKm,ago,visualScore})=>(<button key={p.id} onClick={()=>go("detail",{post:p})} className="w-full flex items-center gap-3 p-2.5 rounded-2xl text-left" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="w-14 h-14 rounded-xl overflow-hidden shrink-0"><Thumb post={p} h={56}/></div><div className="flex-1 min-w-0"><div className="text-[10px] font-bold" style={{color:TYPE[p.type].dot}}><Punto e={TYPE[p.type].ico}/> Posible coincidencia · {TYPE[p.type].label}</div><div className="font-bold text-sm truncate">{p.petName||p.species} · {ubicTxt(p)}</div><div className="text-[11px] flex items-center gap-2" style={{color:C.muted}}>{distanceKm!=null&&<span className="flex items-center gap-0.5"><Ruler size={10}/> {distanceKm<0.2?"misma zona":`${distanceKm.toFixed(1)} km`}</span>}<span className="flex items-center gap-0.5"><Clock size={10}/> {timeAgo(ago)}</span></div></div><div className="text-right shrink-0"><div className="font-extrabold text-[12px]" style={{color:C.reunited}}>{parecido(score)}</div>{visualScore!=null&&visualScore>=70&&<div className="text-[10px] font-bold" style={{color:C.reunited}}>📸 foto muy similar</div>}</div></button>))}</div></div>)}
 
         {canManage&&(<div className="mt-4 rounded-2xl p-3.5" style={{background:C.surface,border:`1px solid ${C.line}`}}>
           <div className="text-[12px] font-bold mb-2">Gestionar {owner?"(tu publicación)":"(admin)"}</div>
@@ -2721,8 +2761,8 @@ function Kpi({ n, l, c }){ return <div className="rounded-2xl p-3.5" style={{bac
 function HuellasPanel({ posts, guardarHuella }){
   const [run,setRun]=useState(false); const [msg,setMsg]=useState("");
   const conFoto=posts.filter(p=>typeof p.photo==="string"&&p.photo.startsWith("http"));
-  const pend=conFoto.filter(p=>!p.huella&&p.status!=="reunited"); const con=conFoto.filter(p=>p.huella);
-  const pares=useMemo(()=>{ const out=[]; for(let i=0;i<con.length;i++)for(let j=i+1;j<con.length;j++){ const a=con[i],b=con[j]; if(a.species!==b.species)continue; if((a.type==="lost")===(b.type==="lost"))continue; const sim=huellaSim(huellaVec(a.huella),huellaVec(b.huella)); if(sim!=null)out.push({a,b,sim}); } return out.sort((x,y)=>y.sim-x.sim).slice(0,6); },[con.length]);
+  const pend=conFoto.filter(p=>!huellaEsV2(p.huella)&&p.status!=="reunited"); const con=conFoto.filter(p=>huellaEsV2(p.huella));
+  const pares=useMemo(()=>{ const out=[]; for(const a of con.filter(x=>x.type==="lost")){ for(const m of MatchEngine.rank(a,con)){ out.push({a,b:m.post,score:m.score,vs:m.visualScore}); } } return out.sort((x,y)=>y.score-x.score).slice(0,8); },[con.length]);
   const auto=useRef(false);
   const calcular=async()=>{ if(run)return; setRun(true); let ok=0,mal=0; try{ await cargarEmbedder(); }catch{ setMsg("No se pudo cargar el modelo de Google. Revisá la conexión y probá de nuevo."); setRun(false); return; }
     for(let i=0;i<pend.length;i++){ setMsg(`Calculando ${i+1} de ${pend.length}…`); try{ const h=await calcularHuella(pend[i].photo); const g=await guardarHuella(pend[i].id,h); if(g)ok++; else mal++; }catch{ mal++; } }
@@ -2731,10 +2771,10 @@ function HuellasPanel({ posts, guardarHuella }){
   return (
     <div className="rounded-2xl p-3.5 mb-3" style={{background:C.surface,border:`1px solid ${C.line}`}}>
       <div className="flex items-center gap-2 font-extrabold text-sm"><Sparkles size={16} color={C.reunited}/> Comparar mascotas por foto <Tag t="IA GRATIS"/></div>
-      <p className="text-[11px] mt-1" style={{color:C.muted}}>Con fotos analizadas: {con.length} · pendientes: {pend.length}. Usa el modelo gratuito de Google (MediaPipe) en tu navegador.</p>
+      <p className="text-[11px] mt-1" style={{color:C.muted}}>Con fotos analizadas: {con.length} · pendientes: {pend.length}. Usa los modelos gratuitos de Google (MediaPipe) en tu navegador: recorta al animal y compara su foto.</p>
       {pend.length>0&&<button onClick={calcular} disabled={run} className="mt-2 w-full py-2.5 rounded-xl text-sm font-bold text-white" style={{background:run?C.muted:C.brand}}>{run?"Trabajando…":`Analizar ${pend.length} foto${pend.length===1?"":"s"}`}</button>}
       {msg&&<div className="text-[11px] mt-2 font-semibold" style={{color:C.ink}}>{msg}</div>}
-      {pares.length>0&&<div className="mt-3"><div className="text-[11px] font-bold mb-1" style={{color:C.muted}}>Pares perdida ↔ encontrada/avistada más parecidos</div>{pares.map((x,i)=>(<div key={i} className="text-[12px] flex justify-between py-0.5"><span>#{x.a.legajo} {x.a.petName||x.a.species} ↔ #{x.b.legajo} {x.b.petName||x.b.species}</span><b>{Math.round(x.sim*100)}%</b></div>))}</div>}
+      {pares.length>0&&<div className="mt-3"><div className="text-[11px] font-bold mb-1" style={{color:C.muted}}>Posibles coincidencias perdida ↔ encontrada/avistada (foto + zona + tiempo)</div>{pares.map((x,i)=>(<div key={i} className="text-[12px] flex justify-between py-0.5"><span>#{x.a.legajo} {x.a.petName||x.a.species} ↔ #{x.b.legajo} {x.b.petName||x.b.species}</span><b>{x.score}%</b></div>))}</div>}
     </div>
   );
 }
