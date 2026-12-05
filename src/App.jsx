@@ -179,14 +179,23 @@ async function getClient(){
 // Copia local de las últimas publicaciones: la segunda vez que alguien entra, aparecen al instante
 const CACHE_POSTS="mp_cache_posts_v1";
 const leerCachePosts=()=>{ try{ const a=JSON.parse(window.localStorage.getItem(CACHE_POSTS)||"[]"); return Array.isArray(a)?a:[]; }catch{ return []; } };
+const COLS_LISTA="id,legajo,owner_id,type,status,pet_name,species,sex,age_approx,color,features,date,time,place,zona,barrio,cp,description,photo,fb_url,fotos,contact_name,phone,whatsapp,reward,lat,lng,precise_location,recovered_at,created_at,approved,reported,city,mascota_codigo";
 const guardarCachePosts=(lista)=>{ try{ const liviana=lista.slice(0,40).map(({huella,...r})=>r).map(r=>({...r,photos:(r.photos||[]).filter(f=>typeof f==="string"&&f.startsWith("http")),photo:(typeof r.photo==="string"&&r.photo.startsWith("http"))?r.photo:null})); window.localStorage.setItem(CACHE_POSTS,JSON.stringify(liviana)); }catch{} };
 /* Mapeo fila <-> objeto de la app */
 const toRow = (p)=>({ owner_id:p.owner_id??null, type:p.type, status:p.status, pet_name:p.petName, species:p.species, sex:p.sex, age_approx:p.ageApprox, color:p.color, features:p.features, date:p.date, time:p.time, place:p.place, zona:p.zona, barrio:p.barrio, cp:p.cp, description:p.description, photo:p.photo, fb_url:esLinkFb(p.fbUrl)?p.fbUrl.trim():null, huella:p.huella, fotos:(p.photos&&p.photos.length)?p.photos.slice(0,MAX_FOTOS):(p.photo?[p.photo]:null), contact_name:p.contactName, phone:p.phone, whatsapp:p.whatsapp, reward:p.reward, lat:p.lat, lng:p.lng, precise_location:p.preciseLocation, recovered_at:p.recoveredAt, approved:p.approved, reported:p.reported, city:p.city, mascota_codigo:p.mascotaCodigo });
 const fromRow = (r)=>({ id:r.id, legajo:r.legajo, owner_id:r.owner_id, type:r.type, status:r.status, petName:r.pet_name, species:r.species, sex:r.sex, ageApprox:r.age_approx, color:r.color, features:r.features, date:r.date, time:r.time, place:r.place, zona:r.zona, barrio:r.barrio, cp:r.cp, description:r.description, photo:r.photo, fbUrl:r.fb_url||"", huella:r.huella||null, photos:(Array.isArray(r.fotos)&&r.fotos.length)?r.fotos:(r.photo?[r.photo]:[]), contactName:r.contact_name, phone:r.phone, whatsapp:r.whatsapp, reward:r.reward, lat:r.lat, lng:r.lng, preciseLocation:r.precise_location, recoveredAt:r.recovered_at, createdAt:r.created_at, approved:r.approved, reported:r.reported, city:r.city, mascotaCodigo:r.mascota_codigo, demo:false, emoji:EMO[r.species]||"🐾" });
+/* Miniaturas: cada foto subida tiene una copia chica (_t.jpg) para las listas; la grande se usa solo en la ficha */
+const thumbUrl=(u)=>(typeof u==="string"&&/\/storage\/v1\/object\/public\/fotos\/pub\/[^?#]+\.jpg$/i.test(u)&&!/_t\.jpg$/i.test(u))?u.replace(/\.jpg$/i,"_t.jpg"):u;
+async function hacerMiniatura(blob,ancho=360){
+  const bmp=await createImageBitmap(blob); const k=Math.min(1,ancho/bmp.width); const w=Math.max(1,Math.round(bmp.width*k)),h=Math.max(1,Math.round(bmp.height*k));
+  const cv=document.createElement("canvas"); cv.width=w; cv.height=h; cv.getContext("2d").drawImage(bmp,0,0,w,h); if(bmp.close)bmp.close();
+  return await new Promise((ok,no)=>cv.toBlob(b=>b?ok(b):no(new Error("sin miniatura")),"image/jpeg",0.72));
+}
+async function subirMiniatura(client,blob,name){ try{ const t=await hacerMiniatura(blob); const { error }=await client.storage.from("fotos").upload(name.replace(/\.jpg$/i,"_t.jpg"),t,{contentType:"image/jpeg"}); return !error||/exist|duplicate/i.test(error.message||""); }catch{ return false; } }
 async function uploadPhoto(client, dataUrl){
   try{ const blob=await(await fetch(dataUrl)).blob(); const name=`pub/${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`;
     const { error }=await client.storage.from("fotos").upload(name,blob,{contentType:"image/jpeg"}); if(error)throw error;
-    const { data }=client.storage.from("fotos").getPublicUrl(name); return data.publicUrl;
+    const { data }=client.storage.from("fotos").getPublicUrl(name); await subirMiniatura(client,blob,name); return data.publicUrl;
   }catch{ return dataUrl; } // respaldo: guarda el dataURL en la columna
 }
 const mapUser = (u)=>u?({ id:u.id, email:u.email, name:(u.user_metadata&&u.user_metadata.name)||(u.email||"").split("@")[0] }):null;
@@ -376,6 +385,7 @@ export default function App(){
   useEffect(()=>{ if(typeof window!=="undefined")window.__mpEsAdmin=CLOUD&&isAdmin(user); },[user]);
   useEffect(()=>{ const t=setTimeout(()=>{ try{ if(sessionStorage.getItem("mp:visita"))return; sessionStorage.setItem("mp:visita","1"); }catch{} registrarEvento("visita"); },4000); return ()=>clearTimeout(t); },[]);
   const [conn,setConn]=useState("pending"); // cloud | local | error | pending
+  const [huellasListas,setHuellasListas]=useState(false);
   const [ready,setReady]=useState(()=>cacheInicial.length>0);
   const [view,setView]=useState("home");
   const [newType,setNewType]=useState("lost");
@@ -425,9 +435,13 @@ export default function App(){
 
   const loadReal = async ()=>{
     if(CLOUD){ try{ const c=await getClient(); if(!c){setConn("error");await loadLocal();return;}
-      const [pub,rr]=await Promise.all([ c.from("publicaciones").select("*").order("created_at",{ascending:false}), c.from("reportes").select("*").order("created_at",{ascending:false}) ]);
+      // La lista se pide SIN la huella (pesa mucho); las huellas llegan después, en segundo plano
+      let [pub,rr]=await Promise.all([ c.from("publicaciones").select(COLS_LISTA).order("created_at",{ascending:false}), c.from("reportes").select("*").order("created_at",{ascending:false}) ]);
+      let conHuella=true;
+      if(pub.error){ pub=await c.from("publicaciones").select("*").order("created_at",{ascending:false}); conHuella=false; }
       if(pub.error)throw pub.error;
       const mapeadas=(pub.data||[]).map(fromRow); setRealPosts(mapeadas); guardarCachePosts(mapeadas);
+      if(conHuella){ c.from("publicaciones").select("id,huella").not("huella","is",null).then(({data,error})=>{ if(!error&&data){ const m=new Map(data.map(x=>[x.id,x.huella])); setRealPosts(prev=>prev.map(x=>(!x.huella&&m.has(x.id))?{...x,huella:m.get(x.id)}:x)); setHuellasListas(true); } },()=>{}); } else setHuellasListas(true);
       setReports(((rr.data)||[]).map(r=>({id:r.id,postId:r.post_id,reason:r.reason,note:r.note,date:r.created_at,postName:r.post_name,barrio:r.barrio})));
       setConn("cloud");
       // lo demás carga en segundo plano, sin hacer esperar a nadie
@@ -490,7 +504,7 @@ export default function App(){
   const updatePost=async(id,fields)=>{
     const existing=realPosts.find(x=>x.id===id); if(!existing){flash("Solo podés editar tus publicaciones.");return null;}
     const merged={...existing,...fields};
-    if(conn==="cloud"){ try{ const c=await getClient(); const fotosM=fotosDe(merged); const cambio=!(fotosM[0]&&fotosM[0]===existing.photo); const huella=cambio?null:existing.huella; const photos=await subirFotos(c,fotosM); const photo=photos[0]||null; const row=toRow({...merged,photo,photos,huella}); let {data,error}=await c.from("publicaciones").update(row).eq("id",id).select().single(); if(error&&esErrorFotos(error))({data,error}=await c.from("publicaciones").update(sinFotos(row)).eq("id",id).select().single()); if(error)throw error; const np=fromRow(data); setRealPosts(prev=>prev.map(x=>x.id===id?np:x)); setCurrent(np); if(cambio)huellaPublicar(fotosM[0],user).then(h=>{ if(h)guardarHuella(id,h); }); return np; }catch{ flash("No se pudo actualizar."); return null; } }
+    if(conn==="cloud"){ try{ const c=await getClient(); const fotosM=fotosDe(merged); const cambio=!(fotosM[0]&&fotosM[0]===existing.photo); const huella=cambio?null:existing.huella; const photos=await subirFotos(c,fotosM); const photo=photos[0]||null; const row=toRow({...merged,photo,photos,huella}); if(!cambio)delete row.huella; let {data,error}=await c.from("publicaciones").update(row).eq("id",id).select().single(); if(error&&esErrorFotos(error))({data,error}=await c.from("publicaciones").update(sinFotos(row)).eq("id",id).select().single()); if(error)throw error; const np=fromRow(data); setRealPosts(prev=>prev.map(x=>x.id===id?np:x)); setCurrent(np); if(cambio)huellaPublicar(fotosM[0],user).then(h=>{ if(h)guardarHuella(id,h); }); return np; }catch{ flash("No se pudo actualizar."); return null; } }
     const next=realPosts.map(x=>x.id===id?merged:x); setRealPosts(next); Local.set(KEYS.posts,next); setCurrent(merged); return merged;
   };
   const submitPost=async(payload)=>{ if(payload.__edit)return await updatePost(payload.id,payload.fields); const np=await createPost(payload); if(np)registrarEvento("publicar",{post_id:np.id,barrio:np.barrio}); return np; };
@@ -696,7 +710,7 @@ export default function App(){
         {view==="search"  && <SearchView posts={visible} go={go} qInicial={busquedaInicial} tipoInicial={busquedaInicial?"lost":"all"} />}
         {view==="new"     && (requireAuthToPublish ? <AuthGate go={go} /> : <NewView type={newType} setType={setNewType} onSubmit={submitPost} go={go} flash={flash} editPost={editPost} esAdmin={isAdmin(user)} misMascotas={misMascotas.filter(m=>!user||m.owner_id===user.id||m.owner_id==null)} />)}
         {view==="detail" && !cintaVista && !bienvenida && (<div className="mx-4 mt-3 rounded-2xl p-3 flex items-start gap-2.5" style={{background:C.brandSoft,border:`1px solid ${C.line}`}}><PawPrint size={18} color={C.brand} className="shrink-0 mt-0.5"/><div className="flex-1 text-[12.5px] leading-snug"><b>Mascotas Perdidas Misiones</b> · Página gratuita y comunitaria para que las mascotas de Misiones vuelvan a casa.</div><button onClick={cerrarCinta} aria-label="Cerrar" className="shrink-0 text-[18px] leading-none px-1" style={{color:C.muted}}>×</button></div>)}
-        {view==="detail"  && current && <DetailView post={current} all={visible} go={go} setStatus={setStatus} flash={flash} onReport={()=>setReportFor(current)} user={user} onDelete={removePost} />}
+        {view==="detail"  && current && <DetailView post={realPosts.find(x=>x.id===current.id)||current} all={visible} go={go} setStatus={setStatus} flash={flash} onReport={()=>setReportFor(current)} user={user} onDelete={removePost} />}
         {view==="share"   && current && <ShareView post={current} go={go} flash={flash} />}
         {view==="help"    && <HelpView go={go} lugares={lugares} />}
         {view==="business"&& <BusinessView go={go} />}
@@ -715,7 +729,7 @@ export default function App(){
         {view==="auth"    && <AuthView onSignIn={onSignIn} onSignUp={onSignUp} onReset={onReset} onGoogle={Auth.google} go={go} />}
         {view==="costs"   && <CostsView go={go} conn={conn} />}
         {view==="profile" && <ProfileView posts={posts} go={go} user={user} conn={conn} onSignOut={onSignOut} onUpdateName={onUpdateName} />}
-        {view==="admin"   && (isAdmin(user) ? <AdminView mascotas={misMascotas} posts={posts} reports={reports} approve={approve} removePost={removePost} go={go} clearReport={clearReport} conn={conn} mensajes={mensajes} borrarMensaje={borrarMensaje} lugares={lugares} guardarLugar={guardarLugar} borrarLugar={borrarLugar} avistamientos={avistamientos} borrarAvistamiento={borrarAvistamiento} blog={blog} guardarBlog={guardarBlog} borrarBlog={borrarBlog} onPublicar={submitPost} guardarHuella={guardarHuella} resenas={resenas} moderarResena={moderarResena} borrarResena={borrarResena} colabs={colabs} actualizarColab={actualizarColab} borrarColab={borrarColab} /> : <AdminLocked go={go} />)}
+        {view==="admin"   && (isAdmin(user) ? <AdminView mascotas={misMascotas} posts={posts} reports={reports} approve={approve} removePost={removePost} go={go} clearReport={clearReport} conn={conn} mensajes={mensajes} borrarMensaje={borrarMensaje} lugares={lugares} guardarLugar={guardarLugar} borrarLugar={borrarLugar} avistamientos={avistamientos} borrarAvistamiento={borrarAvistamiento} blog={blog} guardarBlog={guardarBlog} borrarBlog={borrarBlog} onPublicar={submitPost} guardarHuella={guardarHuella} huellasListas={huellasListas} resenas={resenas} moderarResena={moderarResena} borrarResena={borrarResena} colabs={colabs} actualizarColab={actualizarColab} borrarColab={borrarColab} /> : <AdminLocked go={go} />)}
 
         <BottomNav view={view} go={go} />
         {guia && <GuiaView onClose={()=>setGuia(false)} />}
@@ -764,7 +778,7 @@ function HomeView({ posts, go, conn, user, realPosts=[], abrirVacunas=()=>{} }){
   const [verMisActivas,setVerMisActivas]=useState(false);
   return (
     <div className="px-4">
-      {conn!=="cloud" && (
+      {(conn==="local"||conn==="error") && (
         <div className="mt-4 rounded-2xl p-3 flex gap-2.5 text-[12px]" style={{background:"#FFF7E6",border:"1px solid #F3E1B5",color:"#7A5B14"}}>
           <CloudOff size={18} className="shrink-0 mt-0.5"/><p><b>Modo local:</b> las publicaciones se guardan solo en este dispositivo. Para que otras personas las vean, configurá Supabase (gratis) — ver <button onClick={()=>go("costs")} className="underline font-bold">Control de costos</button>.</p>
         </div>
@@ -811,7 +825,7 @@ function HomeView({ posts, go, conn, user, realPosts=[], abrirVacunas=()=>{} }){
         <div className="space-y-2">{misActivas.map(p=>(
           <div key={p.id} className="rounded-xl overflow-hidden" style={{background:"#fff",border:`1px solid ${C.line}`}}>
             <button onClick={()=>go("detail",{post:p})} className="w-full flex items-center gap-2.5 p-2 text-left">
-              {p.photo? <img src={p.photo} alt={`${p.petName||p.species||"Mascota"}`} loading="lazy" className="w-11 h-11 rounded-lg object-cover"/> : <div className="w-11 h-11 rounded-lg flex items-center justify-center" style={{background:C.brandSoft}}>{EMO[p.species]||"🐾"}</div>}
+              {p.photo? <Fotito src={p.photo} alt={`${p.petName||p.species||"Mascota"}`} className="w-11 h-11 rounded-lg object-cover"/> : <div className="w-11 h-11 rounded-lg flex items-center justify-center" style={{background:C.brandSoft}}>{EMO[p.species]||"🐾"}</div>}
               <div className="flex-1 min-w-0"><div className="font-bold text-[13px] truncate">{tituloPost(p)}</div><div className="text-[10px]" style={{color:C.muted}}>{ubicTxt(p)} · {fechaAR(p.date)}</div></div>
               <ChevronRight size={15} color={C.muted}/>
             </button>
@@ -885,9 +899,13 @@ function CarruselPerdidas({ title, posts, go }){
 }
 function Row({ title, sub, posts, go }){ if(!posts.length)return null; return <div className="mt-5"><h3 className="font-extrabold text-[15px]">{conPunto(title)}</h3>{sub&&posts.length>2&&<div className="text-[11px] mb-2.5" style={{color:C.muted}}>{sub}</div>}{!(sub&&posts.length>2)&&<div className="mb-2.5"/>}<div className="flex gap-3 overflow-x-auto mp-scroll pb-1 -mx-4 px-4">{posts.map((p,i)=><MiniCard key={p.id} post={p} go={go} idx={i}/>)}</div></div>; }
 function MiniCard({ post, go, idx=0 }){ const t=TYPE[post.type]; return <button onClick={()=>go("detail",{post})} className="mp-aparece shrink-0 w-[140px] rounded-2xl overflow-hidden text-left" style={{background:C.surface,border:`1px solid ${C.line}`,animationDelay:(Math.min(idx,6)*0.08)+"s"}}><Thumb post={post} h={100}/><div className="p-2.5"><div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{background:t.dot}}/><span className="text-[10px] font-bold" style={{color:t.dot}}>{t.label}</span></div><div className="font-bold text-sm truncate mt-0.5">{tituloPost(post)}</div><div className="text-[11px] flex items-center gap-1 truncate" style={{color:C.muted}}><MapPin size={11}/> {ubicTxt(post)}</div></div></button>; }
+function Fotito({ src, alt="", className, style, loading="lazy" }){
+  const [fb,setFb]=useState(false);
+  return <img src={fb?src:thumbUrl(src)} alt={alt} loading={loading} style={style} className={className} onError={()=>{ if(!fb)setFb(true); }}/>;
+}
 function Thumb({ post, h=110 }){
   return (<div className="relative w-full">
-    {post.photo? <img src={post.photo} alt={`${TYPE[post.type]?TYPE[post.type].label:"Mascota"}: ${post.petName||post.species||"mascota"}`} loading="lazy" style={{height:h}} className="w-full object-cover"/> : <div style={{height:h,background:TYPE[post.type].soft}} className="w-full flex items-center justify-center text-4xl">{post.emoji}</div>}
+    {post.photo? <Fotito src={post.photo} alt={`${TYPE[post.type]?TYPE[post.type].label:"Mascota"}: ${post.petName||post.species||"mascota"}`} style={{height:h}} className="w-full object-cover"/> : <div style={{height:h,background:TYPE[post.type].soft}} className="w-full flex items-center justify-center text-4xl">{post.emoji}</div>}
     {post.demo && <span className="absolute top-1.5 left-1.5 text-[9px] font-extrabold px-1.5 py-0.5 rounded-md" style={{background:"rgba(18,33,28,.75)",color:"#fff"}}>DEMO</span>}
   </div>);
 }
@@ -1539,11 +1557,13 @@ function DNIMascotaView({ go, user, mascotas=[], inicial=null, flash }){
   const base=(m)=>({ raza:"", nacimiento:"", residencia:[m&&m.zona,"Misiones"].filter(Boolean).join(", "), tutor:user?user.name:"" });
   const [d,setD]=useState(()=>sel?{...base(sel),...leerExtraDNI(sel.codigo)}:{});
   const [img,setImg]=useState(null); const [busy,setBusy]=useState(false);
+  useEffect(()=>{ if(!sel&&mias.length)setSel(inicial&&mias.find(m=>m.codigo===inicial.codigo)?inicial:mias[0]); },[mias.length,!!sel]);
   useEffect(()=>{ if(sel)setD({...base(sel),...leerExtraDNI(sel.codigo)}); },[sel&&sel.codigo]);
   useEffect(()=>{ if(!sel)return; let vivo=true; const t=setTimeout(async()=>{ const cv=await generarDNI(sel,d); if(vivo)setImg(cv.toDataURL("image/png")); guardarExtraDNI(sel.codigo,d); },350); return ()=>{vivo=false;clearTimeout(t);}; },[sel,d]);
   const set=(k,v)=>setD(s=>({...s,[k]:v}));
   if(!user) return (<div className="px-4 pb-6"><Title back={()=>go("home")} title="DNI de tu mascota"/><div className="rounded-2xl p-5 text-center" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="text-4xl mb-2">🪪</div><div className="font-bold">Ingresá para crear el DNI de tu mascota</div><p className="text-[12px] mt-1" style={{color:C.muted}}>Es gratis. Necesitás una cuenta y tu mascota registrada.</p><button onClick={()=>go("auth")} className="mt-3 w-full py-3 rounded-2xl font-bold text-white" style={{background:C.brand}}>Ingresar / Registrarme</button></div></div>);
   if(!mias.length) return (<div className="px-4 pb-6"><Title back={()=>go("home")} title="DNI de tu mascota"/><div className="rounded-2xl p-5 text-center" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="text-4xl mb-2">🐾</div><div className="font-bold">Primero registrá a tu mascota</div><p className="text-[12px] mt-1" style={{color:C.muted}}>El DNI usa los datos y el QR de su registro.</p><button onClick={()=>go("registrar_mascota")} className="mt-3 w-full py-3 rounded-2xl font-bold text-white" style={{background:C.brand}}>Registrar mi mascota</button></div></div>);
+  if(!sel) return (<div className="px-4 pb-6"><Title back={()=>go("home")} title="DNI de tu mascota"/><div className="text-center text-sm py-10" style={{color:C.muted}}>Cargando…</div></div>);
   const nombreArch=`dni-${(sel.pet_name||sel.codigo).toLowerCase().replace(/[^a-z0-9]+/g,"-")}.png`;
   const descargar=()=>{ if(!img)return; const a=document.createElement("a"); a.href=img; a.download=nombreArch; a.click(); flash("DNI descargado ✓"); };
   const imprimir=()=>{ if(!img)return; const w=window.open("","_blank"); if(!w){flash("Permití las ventanas emergentes para imprimir.");return;} w.document.write(`<html><head><title>DNI</title><style>@page{margin:15mm}body{margin:0}img{width:85.6mm;height:54mm;border:1px dashed #999;border-radius:3mm}</style></head><body><img src="${img}"><script>window.onload=()=>window.print()<\/script></body></html>`); w.document.close(); };
@@ -2501,7 +2521,7 @@ function ProfileView({ posts, go, user, conn, onSignOut, onUpdateName }){
           <div className="space-y-2.5">{mine.map(p=>{ const est=TYPE[p.type]; const activa=p.status!=="reunited"; return (
             <div key={p.id} className="rounded-2xl overflow-hidden" style={{background:C.surface,border:`1px solid ${activa&&p.type==="lost"?C.lost:C.line}`}}>
               <button onClick={()=>go("detail",{post:p})} className="w-full flex items-center gap-3 p-3 text-left">
-                {p.photo? <img src={p.photo} alt={`${p.petName||p.species||"Mascota"}`} loading="lazy" className="w-14 h-14 rounded-xl object-cover shrink-0"/> : <div className="w-14 h-14 rounded-xl flex items-center justify-center shrink-0" style={{background:C.brandSoft}}>{EMO[p.species]||"🐾"}</div>}
+                {p.photo? <Fotito src={p.photo} alt={`${p.petName||p.species||"Mascota"}`} className="w-14 h-14 rounded-xl object-cover shrink-0"/> : <div className="w-14 h-14 rounded-xl flex items-center justify-center shrink-0" style={{background:C.brandSoft}}>{EMO[p.species]||"🐾"}</div>}
                 <div className="flex-1 min-w-0"><div className="font-bold text-sm truncate">{tituloPost(p)}</div><div className="text-[11px] flex items-center gap-1" style={{color:C.muted}}><span className="px-1.5 py-0.5 rounded-full text-white text-[9px] font-bold" style={{background:est.dot}}>{est.label}</span> {ubicTxt(p)}</div></div>
                 <ChevronRight size={16} color={C.muted}/>
               </button>
@@ -2524,7 +2544,7 @@ function Stat({ n, l }){ return <div className="rounded-2xl py-3 text-center" st
 
 /* ---------------------------- Administración ----------------------------- */
 function AdminLocked({ go }){ return <div className="px-4"><Title back={()=>go("home")} title="Administración" tag="FUNCIONAL"/><div className="rounded-2xl p-6 text-center" style={{background:C.surface,border:`1px solid ${C.line}`}}><Shield size={38} className="mx-auto" color={C.brand}/><p className="font-bold mt-2">Solo administradores</p><p className="text-[13px] mt-1" style={{color:C.muted}}>Ingresá con un email de la lista ADMIN_EMAILS para acceder.</p><button onClick={()=>go("auth")} className="mt-4 w-full py-3 rounded-2xl font-bold text-white" style={{background:C.brand}}>Ingresar</button></div></div>; }
-function AdminView({ mascotas=[], posts, reports, approve, removePost, go, clearReport, conn, mensajes=[], borrarMensaje, lugares=[], guardarLugar, borrarLugar, avistamientos=[], borrarAvistamiento, blog=[], guardarBlog, borrarBlog, onPublicar, guardarHuella, resenas=[], moderarResena, borrarResena, colabs=[], actualizarColab, borrarColab }){
+function AdminView({ mascotas=[], posts, reports, approve, removePost, go, clearReport, conn, mensajes=[], borrarMensaje, lugares=[], guardarLugar, borrarLugar, avistamientos=[], borrarAvistamiento, blog=[], guardarBlog, borrarBlog, onPublicar, guardarHuella, huellasListas=true, resenas=[], moderarResena, borrarResena, colabs=[], actualizarColab, borrarColab }){
   const [tab,setTab]=useState("stats");const [fBarrio,setFBarrio]=useState("all"),[fStatus,setFStatus]=useState("all"),[fSp,setFSp]=useState("all");
   const real=posts;const total=real.length;const lost=real.filter(p=>p.type==="lost").length;const found=real.filter(p=>p.type==="found").length;const seen=real.filter(p=>p.type==="seen").length;const reunited=real.filter(p=>p.status==="reunited").length;const recovered=real.filter(p=>p.status==="reunited"||p.status==="found").length;const pct=total?Math.round(recovered/total*100):0;
   const byBarrio=BARRIO_LIST.map(b=>({b,n:real.filter(p=>p.barrio===b).length})).filter(x=>x.n).sort((a,b)=>b.n-a.n).slice(0,8);const maxB=Math.max(1,...byBarrio.map(x=>x.n));
@@ -2539,7 +2559,7 @@ function AdminView({ mascotas=[], posts, reports, approve, removePost, go, clear
 
       {tab==="visitas"&&<VisitasPanel conn={conn} posts={posts}/>}
       {tab==="fb"&&<FbRapidoAdmin onPublicar={onPublicar} go={go}/>}
-      {tab==="stats"&&(<div className="space-y-3 mb-2"><HuellasPanel posts={posts} guardarHuella={guardarHuella}/><div className="rounded-2xl p-4 text-center" style={{background:`linear-gradient(135deg, ${C.brand}, ${C.brandDeep})`,color:"#fff"}}><div className="text-4xl font-extrabold">{pct}%</div><div className="text-[12px] font-semibold opacity-90">porcentaje de recuperación</div></div><div className="grid grid-cols-2 gap-2.5"><Kpi n={total} l="Total publicaciones" c={C.ink}/><Kpi n={reunited} l="Reunidas con familia" c={C.reunited}/><Kpi n={lost} l="Perdidas" c={C.lost}/><Kpi n={found} l="Encontradas" c={C.found}/><Kpi n={seen} l="Vistas" c={C.seen}/><Kpi n={reports.length} l="Reportes" c={C.muted}/></div><div className="rounded-2xl p-4" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="font-bold text-sm mb-3">Publicaciones por barrio</div><Bars data={byBarrio} max={maxB} color={C.brand}/></div>{repB.length>0&&<div className="rounded-2xl p-4" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="font-bold text-sm mb-3">Barrios con más reportes</div><Bars data={repB} max={Math.max(1,...repB.map(x=>x.n))} color={C.lost}/></div>}</div>)}
+      {tab==="stats"&&(<div className="space-y-3 mb-2"><HuellasPanel posts={posts} guardarHuella={guardarHuella} listas={huellasListas}/><MiniaturasPanel posts={posts}/><div className="rounded-2xl p-4 text-center" style={{background:`linear-gradient(135deg, ${C.brand}, ${C.brandDeep})`,color:"#fff"}}><div className="text-4xl font-extrabold">{pct}%</div><div className="text-[12px] font-semibold opacity-90">porcentaje de recuperación</div></div><div className="grid grid-cols-2 gap-2.5"><Kpi n={total} l="Total publicaciones" c={C.ink}/><Kpi n={reunited} l="Reunidas con familia" c={C.reunited}/><Kpi n={lost} l="Perdidas" c={C.lost}/><Kpi n={found} l="Encontradas" c={C.found}/><Kpi n={seen} l="Vistas" c={C.seen}/><Kpi n={reports.length} l="Reportes" c={C.muted}/></div><div className="rounded-2xl p-4" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="font-bold text-sm mb-3">Publicaciones por barrio</div><Bars data={byBarrio} max={maxB} color={C.brand}/></div>{repB.length>0&&<div className="rounded-2xl p-4" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="font-bold text-sm mb-3">Barrios con más reportes</div><Bars data={repB} max={Math.max(1,...repB.map(x=>x.n))} color={C.lost}/></div>}</div>)}
 
       {tab==="mod"&&(<div className="mb-2"><div className="flex gap-2 mb-3 overflow-x-auto mp-scroll -mx-4 px-4"><Sel value={fBarrio} onChange={setFBarrio} options={[["all","Barrio / localidad"],...BARRIO_LIST.map(b=>[b,b]),...Object.keys(ZONAS).filter(z=>z!=="Posadas").map(z=>[z,z])]}/><Sel value={fStatus} onChange={setFStatus} options={[["all","Estado"],...Object.entries(STATUS).map(([k,v])=>[k,v.label])]}/><Sel value={fSp} onChange={setFSp} options={[["all","Especie"],["perro","Perro"],["gato","Gato"],["otro","Otro"]]}/></div><div className="text-[12px] font-semibold mb-2" style={{color:C.muted}}>{filtered.length} {filtered.length!==1?"publicaciones":"publicación"}</div><div className="space-y-2.5">{filtered.map(p=>(<div key={p.id} className="rounded-2xl p-2.5 flex items-center gap-2.5" style={{background:C.surface,border:`1px solid ${p.reported?C.lost:C.line}`,opacity:p.approved===false?0.55:1}}><div className="w-11 h-11 rounded-xl overflow-hidden shrink-0"><Thumb post={p} h={44}/></div><button onClick={()=>go("detail",{post:p})} className="flex-1 min-w-0 text-left"><div className="text-[10px] font-bold" style={{color:TYPE[p.type].dot}}>{TYPE[p.type].label}{STATUS[p.status].label!==TYPE[p.type].label?` · ${STATUS[p.status].label}`:""}{p.demo?" · DEMO":""}{p.reported?" · ⚠":""}</div><div className="font-bold text-sm truncate">{p.petName||p.species} · {ubicTxt(p)}</div></button><div className="flex gap-1.5 shrink-0"><button onClick={()=>approve(p.id,p.approved===false)} className="w-8 h-8 rounded-lg flex items-center justify-center" style={{background:p.approved===false?C.found:C.bg}}>{p.approved===false?<Check size={15} color="#fff"/>:<EyeOff size={15} color={C.muted}/>}</button><button onClick={()=>removePost(p.id)} className="w-8 h-8 rounded-lg flex items-center justify-center" style={{background:"#FBE7E7"}}><Trash2 size={15} color={C.lost}/></button></div></div>))}</div></div>)}
 
@@ -2759,7 +2779,20 @@ function VisitasPanel({ conn, posts=[] }){
 }
 function Bars({ data, max, color }){ return <div className="space-y-2">{data.map(x=><div key={x.b} className="flex items-center gap-2"><div className="w-24 text-[11px] truncate" style={{color:C.muted}}>{x.b}</div><div className="flex-1 h-3 rounded-full overflow-hidden" style={{background:C.bg}}><div style={{width:`${x.n/max*100}%`,background:color,height:"100%"}}/></div><div className="w-5 text-right text-[11px] font-bold">{x.n}</div></div>)}</div>; }
 function Kpi({ n, l, c }){ return <div className="rounded-2xl p-3.5" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="text-2xl font-extrabold" style={{color:c}}>{n}</div><div className="text-[11px] font-semibold" style={{color:C.muted}}>{l}</div></div>; }
-function HuellasPanel({ posts, guardarHuella }){
+function MiniaturasPanel({ posts }){
+  const [run,setRun]=useState(false); const [msg,setMsg]=useState("");
+  const lista=posts.filter(p=>typeof p.photo==="string"&&/\/storage\/v1\/object\/public\/fotos\/pub\/[^?#]+\.jpg$/i.test(p.photo)&&!/_t\.jpg$/i.test(p.photo));
+  const generar=async()=>{ if(run)return; setRun(true); let ok=0,mal=0;
+    try{ const c=await getClient(); for(let i=0;i<lista.length;i++){ setMsg(`Generando ${i+1} de ${lista.length}…`); try{ const b=await(await fetch(lista[i].photo)).blob(); const n=lista[i].photo.split("/storage/v1/object/public/fotos/")[1]; if(await subirMiniatura(c,b,n))ok++; else mal++; }catch{ mal++; } } }catch{ setMsg("No se pudo conectar."); setRun(false); return; }
+    setMsg(`Listo: ${ok} miniaturas, ${mal} con error.`); setRun(false); };
+  return (<div className="rounded-2xl p-3.5 mb-3" style={{background:C.surface,border:`1px solid ${C.line}`}}>
+    <div className="font-extrabold text-sm">Miniaturas de fotos</div>
+    <p className="text-[11px] mt-1" style={{color:C.muted}}>Hacen que la portada cargue mucho más rápido. Las fotos nuevas las generan solas; acá podés crear las de las publicaciones anteriores.</p>
+    <button onClick={generar} disabled={run} className="mt-2 w-full py-2.5 rounded-xl text-sm font-bold text-white" style={{background:run?C.muted:C.brand}}>{run?"Trabajando…":"Generar miniaturas"}</button>
+    {msg&&<div className="text-[11px] mt-2 font-semibold" style={{color:C.ink}}>{msg}</div>}
+  </div>);
+}
+function HuellasPanel({ posts, guardarHuella, listas=true }){
   const [run,setRun]=useState(false); const [msg,setMsg]=useState("");
   const conFoto=posts.filter(p=>typeof p.photo==="string"&&p.photo.startsWith("http"));
   const pend=conFoto.filter(p=>!huellaEsV2(p.huella)&&p.status!=="reunited"); const con=conFoto.filter(p=>huellaEsV2(p.huella));
@@ -2768,7 +2801,7 @@ function HuellasPanel({ posts, guardarHuella }){
   const calcular=async()=>{ if(run)return; setRun(true); let ok=0,mal=0; try{ await cargarEmbedder(); }catch{ setMsg("No se pudo cargar el modelo de Google. Revisá la conexión y probá de nuevo."); setRun(false); return; }
     for(let i=0;i<pend.length;i++){ setMsg(`Calculando ${i+1} de ${pend.length}…`); try{ const h=await calcularHuella(pend[i].photo); const g=await guardarHuella(pend[i].id,h); if(g)ok++; else mal++; }catch{ mal++; } }
     setMsg(mal?`Listo: ${ok} calculadas, ${mal} con error. ${ok===0?"Puede faltar crear la columna huella en Supabase.":""}`:`Listo: ${ok} calculadas.`); setRun(false); };
-  useEffect(()=>{ if(auto.current||run||!pend.length)return; auto.current=true; calcular(); },[pend.length]);
+  useEffect(()=>{ if(!listas||auto.current||run||!pend.length)return; auto.current=true; calcular(); },[pend.length,listas]);
   return (
     <div className="rounded-2xl p-3.5 mb-3" style={{background:C.surface,border:`1px solid ${C.line}`}}>
       <div className="flex items-center gap-2 font-extrabold text-sm"><Sparkles size={16} color={C.reunited}/> Comparar mascotas por foto <Tag t="IA GRATIS"/></div>
