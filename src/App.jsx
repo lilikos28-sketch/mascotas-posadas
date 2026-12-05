@@ -646,6 +646,8 @@ export default function App(){
       {[0,1,2].map(k=><div key={k} className="rounded-2xl mb-3 overflow-hidden animate-pulse" style={{background:C.surface,border:`1px solid ${C.line}`}}><div style={{height:150,background:C.brandSoft}}/><div className="p-3"><div className="h-3 rounded mb-2" style={{background:C.brandSoft,width:"55%"}}/><div className="h-3 rounded" style={{background:C.brandSoft,width:"80%"}}/></div></div>)}
     </div>
   </div>);
+  // (Hook: debe ir ANTES del return temprano de abajo, si no la página queda en blanco al cargar sin datos guardados)
+  const coincNuevas=useMemo(()=>{ if(!user)return []; const mias=realPosts.filter(x=>x.owner_id===user.id&&x.status!=="reunited"&&x.huella); const out=[]; for(const m of mias){ for(const r of MatchEngine.rank(m,realPosts,true)){ const k=m.id+":"+r.post.id; if(!coincVistas[k])out.push({mia:m,otra:r.post,score:r.score,k}); } } return out; },[user,realPosts,coincVistas]);
   if(!ready) return esqueleto;
   // Con 3 reportes o más, la publicación se oculta sola hasta que la administradora la revise
   const reportesPorPost=reports.reduce((m,r)=>{ const k=String(r.postId); m[k]=(m[k]||0)+1; return m; },{});
@@ -653,7 +655,6 @@ export default function App(){
   // Avisos que dejaron personas que escanearon el QR de MIS mascotas y que todavía no vi
   const misCodigos=user?misMascotas.filter(m=>m.owner_id===user.id).map(m=>m.codigo):[];
   // Posibles coincidencias fuertes (foto + zona + tiempo) para MIS publicaciones, que todavía no vi
-  const coincNuevas=useMemo(()=>{ if(!user)return []; const mias=realPosts.filter(x=>x.owner_id===user.id&&x.status!=="reunited"&&x.huella); const out=[]; for(const m of mias){ for(const r of MatchEngine.rank(m,realPosts,true)){ const k=m.id+":"+r.post.id; if(!coincVistas[k])out.push({mia:m,otra:r.post,score:r.score,k}); } } return out; },[user,realPosts,coincVistas]);
   const marcarCoincVistas=(idMia)=>{ setCoincVistas(prev=>{ const n={...prev}; coincNuevas.filter(c=>c.mia.id===idMia).forEach(c=>{ n[c.k]=true; }); try{ window.localStorage.setItem("mp_coinc_vistas",JSON.stringify(n)); }catch{} return n; }); };
   const avisosNuevos=avistamientos.filter(a=>misCodigos.includes(a.mascota_codigo)&&(!avisosVistos[a.mascota_codigo]||new Date(a.created_at)>new Date(avisosVistos[a.mascota_codigo])));
 
