@@ -271,7 +271,7 @@ const MatchEngine = {
     if(fa&&fb)add(35,fa.split(/\W+/).some(t=>t.length>3&&fb.includes(t)));
     return m?Math.round(s/m*100):null; },
   // Zona: distancia real si hay mapa; si no, el barrio
-  geoScore(a,b){ if(a.lat&&a.lng&&b.lat&&b.lng){ const d=haversine([a.lat,a.lng],[b.lat,b.lng]); return {score:Math.max(0,Math.round(100*(1-(d-1)/24))),km:d}; }
+  geoScore(a,b){ if(a.lat&&a.lng&&b.lat&&b.lng){ const d=haversine([a.lat,a.lng],[b.lat,b.lng]); return {score:Math.min(100,Math.max(0,Math.round(100*(1-(d-1)/24)))),km:d}; }
     if(a.barrio&&b.barrio)return {score:a.barrio===b.barrio?85:25,km:null}; return {score:null,km:null}; },
   // Tiempo: una encontrada/vista aparece después (o el mismo día) de que se perdió
   timeScore(lost,other){ const d=_diasEntre(lost.date||lost.createdAt,other.date||other.createdAt); if(d==null)return null;
