@@ -1237,14 +1237,14 @@ async function generarAfiche(post){
   const x=cv.getContext("2d");
   const col = post.type==="lost"?"#E23B3B":post.type==="found"?"#159A5A":"#E19A0C";
   const label = post.type==="lost"?"MASCOTA PERDIDA":post.type==="found"?"MASCOTA ENCONTRADA":"MASCOTA VISTA";
-  const titulo = post.type==="lost"?"SE BUSCA":post.type==="found"?"¿ES TUYO?":"¿LA VISTE?";
+  const titulo = post.type==="lost"?"SE BUSCA":post.type==="found"?"¿ES TUYO?":"BUSCAMOS A SU FAMILIA";
   const contactoTxt = post.type==="lost"?"Si la viste, comunicate:":post.type==="found"?"¿Es tu mascota? Comunicate:":"Si sabés de quién es, comunicate:";
   // Fondo
   x.fillStyle="#FFFFFF"; x.fillRect(0,0,W,H);
   x.strokeStyle=col; x.lineWidth=10; x.strokeRect(24,24,W-48,H-48);
   // Encabezado
   x.fillStyle=col; x.fillRect(24,24,W-48,150);
-  x.fillStyle="#FFFFFF"; x.textAlign="center"; x.font="800 70px sans-serif";
+  x.fillStyle="#FFFFFF"; x.textAlign="center"; let fsT=70; do{ x.font="800 "+fsT+"px sans-serif"; fsT-=2; }while(x.measureText(titulo).width>W-120 && fsT>30);
   x.fillText(titulo,W/2,100);
   x.font="700 30px sans-serif"; x.fillText(label,W/2,152);
   // Foto
