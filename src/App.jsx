@@ -458,6 +458,7 @@ export default function App(){
     try{ const params=new URLSearchParams(window.location.search); const code=params.get("m"); if(code){ await abrirMascotaPorCodigo(code); } }catch{}
     // ¿Se abrió el enlace de una publicación compartida? La URL trae ?post=ID
     try{ const params=new URLSearchParams(window.location.search); const pid=params.get("post"); if(pid){ await abrirPublicacionPorId(pid); } }catch{}
+    try{ if(new URLSearchParams(window.location.search).get("admin")==="redes"){ window.__abrirRedes=true; setView("admin"); try{ window.history.replaceState({v:"admin"},"","/"); }catch{} } }catch{}
     try{ const params=new URLSearchParams(window.location.search); const nota=params.get("nota"); const v=params.get("v"); const buscar=params.get("buscar"); if(buscar){ setBusquedaInicial(buscar.slice(0,40)); setView("search"); try{ window.history.replaceState({v:"home"},"","/"); window.history.pushState({v:"search"},"",`/?buscar=${encodeURIComponent(buscar)}`); }catch{} return; } const dest=nota?"blog":v==="blog"?"blog":v==="registrar"?"registrar_mascota":v==="dni"?"dni_mascota":v==="historia"?"historia":v==="resenas"?"resenas":v==="colaborar"?"colaborar":v==="refugios"?"refugios":null; if(dest){ if(nota)setNotaInicial(nota); setView(dest); try{ window.history.replaceState({v:"home"},"","/"); window.history.pushState({v:dest},"",nota?`/?nota=${encodeURIComponent(nota)}`:`/?v=${v}`); }catch{} } }catch{}
   })(); },[]);
 
@@ -497,8 +498,8 @@ export default function App(){
     let aprobada=true;
     if(p.photo){ const otras=realPosts.filter(x=>x.photo&&typeof x.photo==="string"&&x.photo.startsWith("http")&&(!user||x.owner_id!==user.id)); const rv=await revisarFoto(p.photo,otras); if(!rv.animal||rv.repetida){ aprobada=false; flash(rv.repetida?"Tu publicación quedó en revisión: la foto ya aparece en otra publicación. La aprobamos a la brevedad.":"Tu publicación quedó en revisión porque no detectamos un animal en la foto. La aprobamos a la brevedad."); } }
     const partial={ ...p, city:"posadas", approved:aprobada, reported:false, recoveredAt:null, status:p.type==="found"?"found":p.type==="lost"?"lost":"searching", emoji:EMO[p.species]||"🐾", owner_id:(user&&user.id)||(conn==="cloud"?null:"local"), contactName:(user&&user.name)||"Vecino/a" };
-    if(conn==="cloud"){ try{ const c=await getClient(); const fotosP=fotosDe(p); const photos=await subirFotos(c,fotosP); const photo=photos[0]||null; const row=toRow({...partial,photo,photos,huella:null}); let {data,error}=await c.from("publicaciones").insert(row).select().single(); if(error&&esErrorFotos(error))({data,error}=await c.from("publicaciones").insert(sinFotos(row)).select().single()); if(error)throw error; const np=fromRow(data); setRealPosts(prev=>[np,...prev]); setCurrent(np); huellaPublicar(fotosP[0],user).then(h=>{ if(h)guardarHuella(np.id,h); }); return np; }catch(e){ flash("No se pudo guardar en la nube."); return null; } }
-    const id=Math.max(1000,...realPosts.filter(x=>typeof x.id==="number").map(x=>x.id))+1; const np={...partial,id,createdAt:new Date().toISOString()}; const next=[np,...realPosts]; setRealPosts(next); Local.set(KEYS.posts,next); setCurrent(np); return np;
+    if(conn==="cloud"){ try{ const c=await getClient(); const fotosP=fotosDe(p); const photos=await subirFotos(c,fotosP); const photo=photos[0]||null; const row=toRow({...partial,photo,photos,huella:null}); let {data,error}=await c.from("publicaciones").insert(row).select().single(); if(error&&esErrorFotos(error))({data,error}=await c.from("publicaciones").insert(sinFotos(row)).select().single()); if(error)throw error; const np=fromRow(data); setRealPosts(prev=>[np,...prev]); setCurrent(np); huellaPublicar(fotosP[0],user).then(h=>{ if(h)guardarHuella(np.id,h); }); if(aprobada)anotarEnCola(np); return np; }catch(e){ flash("No se pudo guardar en la nube."); return null; } }
+    const id=Math.max(1000,...realPosts.filter(x=>typeof x.id==="number").map(x=>x.id))+1; const np={...partial,id,createdAt:new Date().toISOString()}; const next=[np,...realPosts]; setRealPosts(next); Local.set(KEYS.posts,next); setCurrent(np); if(aprobada)anotarEnCola(np); return np;
   };
   const guardarHuella=async(id,huella)=>{ try{ const c=await getClient(); const {error}=await c.from("publicaciones").update({huella}).eq("id",id); if(error)throw error; setRealPosts(prev=>prev.map(x=>x.id===id?{...x,huella}:x)); return true; }catch{ return false; } };
   const updatePost=async(id,fields)=>{
@@ -525,8 +526,8 @@ export default function App(){
   const approve=async(id,val)=>{
     const post=posts.find(p=>p.id===id);
     if(routeDemo(post)){ setDemoPosts(demoPosts.map(p=>p.id===id?{...p,approved:val}:p)); return; }
-    if(conn==="cloud"){ try{ const c=await getClient(); const {data}=await c.from("publicaciones").update({approved:val}).eq("id",id).select().single(); if(data)setRealPosts(prev=>prev.map(p=>p.id===id?fromRow(data):p)); }catch{ flash("No se pudo moderar."); } }
-    else { const next=realPosts.map(p=>p.id===id?{...p,approved:val}:p); setRealPosts(next); Local.set(KEYS.posts,next); }
+    if(conn==="cloud"){ try{ const c=await getClient(); const {data}=await c.from("publicaciones").update({approved:val}).eq("id",id).select().single(); if(data){ setRealPosts(prev=>prev.map(p=>p.id===id?fromRow(data):p)); if(val)anotarEnCola(fromRow(data)); } }catch{ flash("No se pudo moderar."); } }
+    else { const next=realPosts.map(p=>p.id===id?{...p,approved:val}:p); setRealPosts(next); Local.set(KEYS.posts,next); if(val){ const pp=next.find(p=>p.id===id); if(pp)anotarEnCola(pp); } }
   };
   const submitReport=async(post,reason,note)=>{
     try{ const ya=JSON.parse(window.localStorage.getItem("mp_reportados")||"[]"); if(ya.includes(String(post.id))){ setReportFor(null); flash("Ya reportaste esta publicación. Gracias."); return; } window.localStorage.setItem("mp_reportados",JSON.stringify([...ya,String(post.id)])); }catch{}
@@ -2545,7 +2546,10 @@ function Stat({ n, l }){ return <div className="rounded-2xl py-3 text-center" st
 /* ---------------------------- Administración ----------------------------- */
 function AdminLocked({ go }){ return <div className="px-4"><Title back={()=>go("home")} title="Administración" tag="FUNCIONAL"/><div className="rounded-2xl p-6 text-center" style={{background:C.surface,border:`1px solid ${C.line}`}}><Shield size={38} className="mx-auto" color={C.brand}/><p className="font-bold mt-2">Solo administradores</p><p className="text-[13px] mt-1" style={{color:C.muted}}>Ingresá con un email de la lista ADMIN_EMAILS para acceder.</p><button onClick={()=>go("auth")} className="mt-4 w-full py-3 rounded-2xl font-bold text-white" style={{background:C.brand}}>Ingresar</button></div></div>; }
 function AdminView({ mascotas=[], posts, reports, approve, removePost, go, clearReport, conn, mensajes=[], borrarMensaje, lugares=[], guardarLugar, borrarLugar, avistamientos=[], borrarAvistamiento, blog=[], guardarBlog, borrarBlog, onPublicar, guardarHuella, huellasListas=true, resenas=[], moderarResena, borrarResena, colabs=[], actualizarColab, borrarColab }){
-  const [tab,setTab]=useState("stats");const [fBarrio,setFBarrio]=useState("all"),[fStatus,setFStatus]=useState("all"),[fSp,setFSp]=useState("all");
+  const [tab,setTab]=useState(()=>{ try{ return (window.__abrirRedes||new URLSearchParams(window.location.search).get("admin")==="redes")?"redes":"stats"; }catch{ return "stats"; } });
+  const [cola,setCola]=useState([]);const cargarCola=async()=>{ try{ setCola(await ColaStore.list()); }catch{} };useEffect(()=>{ cargarCola(); },[]);
+  const nCola=cola.filter(x=>x.estado==="pendiente").length;
+  const [fBarrio,setFBarrio]=useState("all"),[fStatus,setFStatus]=useState("all"),[fSp,setFSp]=useState("all");
   const real=posts;const total=real.length;const lost=real.filter(p=>p.type==="lost").length;const found=real.filter(p=>p.type==="found").length;const seen=real.filter(p=>p.type==="seen").length;const reunited=real.filter(p=>p.status==="reunited").length;const recovered=real.filter(p=>p.status==="reunited"||p.status==="found").length;const pct=total?Math.round(recovered/total*100):0;
   const byBarrio=BARRIO_LIST.map(b=>({b,n:real.filter(p=>p.barrio===b).length})).filter(x=>x.n).sort((a,b)=>b.n-a.n).slice(0,8);const maxB=Math.max(1,...byBarrio.map(x=>x.n));
   const repB=BARRIO_LIST.map(b=>({b,n:reports.filter(r=>r.barrio===b).length})).filter(x=>x.n).sort((a,b)=>b.n-a.n).slice(0,5);
@@ -2555,10 +2559,11 @@ function AdminView({ mascotas=[], posts, reports, approve, removePost, go, clear
       <Title back={()=>go("home")} title="Panel administrador" tag="FUNCIONAL"/>
       <a href={GA_URL} target="_blank" rel="noreferrer" className="mb-3 w-full rounded-2xl p-3 flex items-center gap-3 text-left" style={{background:`linear-gradient(135deg, ${C.brand}, ${C.brandDeep})`,color:"#fff"}}><div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{background:"rgba(255,255,255,.18)"}}><BarChart3 size={20}/></div><div className="flex-1"><div className="font-extrabold text-sm">Ver visitas en Google Analytics</div><div className="text-[11px] opacity-90">Quién entra, desde dónde y en tiempo real</div></div><ExternalLink size={16}/></a>
       {conn!=="cloud"&&<div className="rounded-2xl p-2.5 mb-2 text-[11px] flex items-center gap-1.5" style={{background:"#FFF7E6",border:"1px solid #F3E1B5",color:"#7A5B14"}}><CloudOff size={13}/> Modo local: la moderación afecta solo este dispositivo.</div>}
-      <div className="flex flex-wrap gap-2 mb-3">{[["stats","Estadísticas"],["fb","Desde Facebook"],["mascotas",`Mascotas${mascotas.length?` (${mascotas.length})`:""}`],["visitas","Visitas"],["mod","Moderación"],["reports",`Reportes${reports.length?` (${reports.length})`:""}`],["mensajes",`Mensajes${mensajes.length?` (${mensajes.length})`:""}`],["avistamientos",`Avistamientos${avistamientos.length?` (${avistamientos.length})`:""}`],["blog",`Blog${blog.length?` (${blog.length})`:""}`],["resenas",`Reseñas${resenas.filter(r=>!r.aprobada).length?` (${resenas.filter(r=>!r.aprobada).length} nuevas)`:""}`],["colabs",`Colaboradores${colabs.filter(x=>x.estado==="pendiente").length?` (${colabs.filter(x=>x.estado==="pendiente").length} nuevos)`:""}`],["lugares","Lugares"],["estado","Estado"]].map(([k,l])=><button key={k} onClick={()=>setTab(k)} className="shrink-0 px-3 py-2 rounded-xl text-xs font-bold" style={{background:tab===k?C.ink:C.surface,color:tab===k?"#fff":C.muted,border:`1px solid ${tab===k?C.ink:C.line}`}}>{l}</button>)}</div>
+      <div className="flex flex-wrap gap-2 mb-3">{[["stats","Estadísticas"],["fb","Desde Facebook"],["redes",`Para publicar en redes${nCola?` (${nCola})`:""}`],["mascotas",`Mascotas${mascotas.length?` (${mascotas.length})`:""}`],["visitas","Visitas"],["mod","Moderación"],["reports",`Reportes${reports.length?` (${reports.length})`:""}`],["mensajes",`Mensajes${mensajes.length?` (${mensajes.length})`:""}`],["avistamientos",`Avistamientos${avistamientos.length?` (${avistamientos.length})`:""}`],["blog",`Blog${blog.length?` (${blog.length})`:""}`],["resenas",`Reseñas${resenas.filter(r=>!r.aprobada).length?` (${resenas.filter(r=>!r.aprobada).length} nuevas)`:""}`],["colabs",`Colaboradores${colabs.filter(x=>x.estado==="pendiente").length?` (${colabs.filter(x=>x.estado==="pendiente").length} nuevos)`:""}`],["lugares","Lugares"],["estado","Estado"]].map(([k,l])=><button key={k} onClick={()=>setTab(k)} className="shrink-0 px-3 py-2 rounded-xl text-xs font-bold" style={{background:tab===k?C.ink:(k==="redes"&&nCola?"#E23B3B":C.surface),color:(tab===k||(k==="redes"&&nCola))?"#fff":C.muted,border:`1px solid ${tab===k?C.ink:(k==="redes"&&nCola?"#E23B3B":C.line)}`}}>{l}</button>)}</div>
 
       {tab==="visitas"&&<VisitasPanel conn={conn} posts={posts}/>}
       {tab==="fb"&&<FbRapidoAdmin onPublicar={onPublicar} go={go}/>}
+      {tab==="redes"&&<RedesAdmin cola={cola} posts={posts} recargar={cargarCola}/>}
       {tab==="stats"&&(<div className="space-y-3 mb-2"><HuellasPanel posts={posts} guardarHuella={guardarHuella} listas={huellasListas}/><MiniaturasPanel posts={posts}/><div className="rounded-2xl p-4 text-center" style={{background:`linear-gradient(135deg, ${C.brand}, ${C.brandDeep})`,color:"#fff"}}><div className="text-4xl font-extrabold">{pct}%</div><div className="text-[12px] font-semibold opacity-90">porcentaje de recuperación</div></div><div className="grid grid-cols-2 gap-2.5"><Kpi n={total} l="Total publicaciones" c={C.ink}/><Kpi n={reunited} l="Reunidas con familia" c={C.reunited}/><Kpi n={lost} l="Perdidas" c={C.lost}/><Kpi n={found} l="Encontradas" c={C.found}/><Kpi n={seen} l="Vistas" c={C.seen}/><Kpi n={reports.length} l="Reportes" c={C.muted}/></div><div className="rounded-2xl p-4" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="font-bold text-sm mb-3">Publicaciones por barrio</div><Bars data={byBarrio} max={maxB} color={C.brand}/></div>{repB.length>0&&<div className="rounded-2xl p-4" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="font-bold text-sm mb-3">Barrios con más reportes</div><Bars data={repB} max={Math.max(1,...repB.map(x=>x.n))} color={C.lost}/></div>}</div>)}
 
       {tab==="mod"&&(<div className="mb-2"><div className="flex gap-2 mb-3 overflow-x-auto mp-scroll -mx-4 px-4"><Sel value={fBarrio} onChange={setFBarrio} options={[["all","Barrio / localidad"],...BARRIO_LIST.map(b=>[b,b]),...Object.keys(ZONAS).filter(z=>z!=="Posadas").map(z=>[z,z])]}/><Sel value={fStatus} onChange={setFStatus} options={[["all","Estado"],...Object.entries(STATUS).map(([k,v])=>[k,v.label])]}/><Sel value={fSp} onChange={setFSp} options={[["all","Especie"],["perro","Perro"],["gato","Gato"],["otro","Otro"]]}/></div><div className="text-[12px] font-semibold mb-2" style={{color:C.muted}}>{filtered.length} {filtered.length!==1?"publicaciones":"publicación"}</div><div className="space-y-2.5">{filtered.map(p=>(<div key={p.id} className="rounded-2xl p-2.5 flex items-center gap-2.5" style={{background:C.surface,border:`1px solid ${p.reported?C.lost:C.line}`,opacity:p.approved===false?0.55:1}}><div className="w-11 h-11 rounded-xl overflow-hidden shrink-0"><Thumb post={p} h={44}/></div><button onClick={()=>go("detail",{post:p})} className="flex-1 min-w-0 text-left"><div className="text-[10px] font-bold" style={{color:TYPE[p.type].dot}}>{TYPE[p.type].label}{STATUS[p.status].label!==TYPE[p.type].label?` · ${STATUS[p.status].label}`:""}{p.demo?" · DEMO":""}{p.reported?" · ⚠":""}</div><div className="font-bold text-sm truncate">{p.petName||p.species} · {ubicTxt(p)}</div></button><div className="flex gap-1.5 shrink-0"><button onClick={()=>approve(p.id,p.approved===false)} className="w-8 h-8 rounded-lg flex items-center justify-center" style={{background:p.approved===false?C.found:C.bg}}>{p.approved===false?<Check size={15} color="#fff"/>:<EyeOff size={15} color={C.muted}/>}</button><button onClick={()=>removePost(p.id)} className="w-8 h-8 rounded-lg flex items-center justify-center" style={{background:"#FBE7E7"}}><Trash2 size={15} color={C.lost}/></button></div></div>))}</div></div>)}
@@ -2902,3 +2907,82 @@ function BottomNav({ view, go }){
 function Title({ back, title, tag }){ return <div className="flex items-center gap-3 mt-4 mb-3">{back&&<button onClick={back} className="w-9 h-9 rounded-xl flex items-center justify-center" style={{background:C.surface,border:`1px solid ${C.line}`}}><ChevronLeft size={19}/></button>}<h2 className="text-lg font-extrabold flex-1">{title}</h2>{tag&&<Tag t={tag}/>}</div>; }
 function Tag({ t }){ return null; const m={FUNCIONAL:C.found,PARCIAL:C.seen,PENDIENTE:C.muted,DEMO:C.brand}; return <span className="text-[9px] font-extrabold px-2 py-1 rounded-full" style={{background:(m[t]||C.muted)+"22",color:m[t]||C.muted}}>{t}</span>; }
 function Empty({ text }){ return <div className="rounded-2xl p-8 text-center text-sm" style={{background:C.surface,border:`1px dashed ${C.line}`,color:C.muted}}><PawPrint className="mx-auto mb-2 opacity-40"/> {text}</div>; }
+
+
+/* ===================== PUBLICAR EN REDES (con OK de Lili) ===================== */
+// Reglas fijas: solo la PÁGINA y @macotasperdidasmisiones (nunca grupos), sin teléfonos, sin promoción paga.
+const textosRedes=(p)=>{
+  const t=TYPE[p.type]||{ico:"🐾",label:"Mascota"}; const nombre=p.petName||p.species||"mascota"; const ub=ubicTxt(p); const link=linkPost(p); const frase=fraseCompartir(p);
+  const fb=`${t.ico} ${t.label.toUpperCase()}: ${nombre} en ${ub}.\n${frase} 🐾\n\nMás datos y cómo comunicarte: ${link}`;
+  const ig=`${t.ico} ${t.label.toUpperCase()}: ${nombre} en ${ub}.\n${frase} 🐾\n\nFicha completa y contacto: ${SITE_HOST}/?post=${p.id}\n\n#MascotasPerdidas #Posadas #Misiones`;
+  return { fb, ig };
+};
+const ColaStore={
+  async list(){ if(CLOUD){ const c=await getClient(); const {data,error}=await c.from("cola_redes").select("*").order("created_at",{ascending:false}).limit(60); if(error)throw error; return data||[]; } return await Local.get("mp:cola:v1",[]); },
+  async update(id,cambios){ if(CLOUD){ const c=await getClient(); const {error}=await c.from("cola_redes").update({...cambios,updated_at:new Date().toISOString()}).eq("id",id); if(error)throw error; return; } const l=await Local.get("mp:cola:v1",[]); await Local.set("mp:cola:v1",l.map(x=>x.id===id?{...x,...cambios}:x)); },
+};
+// Anota la publicación como "pendiente de aprobar" y le avisa a Lili. Si algo falla, no molesta a quien publica.
+async function anotarEnCola(post){
+  try{
+    if(!post||!post.id||post.demo)return;
+    const tx=textosRedes(post);
+    if(CLOUD){
+      const c=await getClient(); const {error}=await c.from("cola_redes").insert({ post_id:String(post.id), estado:"pendiente", texto_fb:tx.fb, texto_ig:tx.ig });
+      if(error)return; // ya estaba anotada, o la tabla todavía no existe
+      fetch("/api/avisar-redes",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({post_id:String(post.id)})}).catch(()=>{});
+    } else {
+      const l=await Local.get("mp:cola:v1",[]); if(l.some(x=>x.post_id===String(post.id)))return;
+      await Local.set("mp:cola:v1",[{id:"loc-"+Date.now()+"-"+post.id,post_id:String(post.id),estado:"pendiente",texto_fb:tx.fb,texto_ig:tx.ig,created_at:new Date().toISOString()},...l]);
+    }
+  }catch{}
+}
+function AficheVista({ post }){
+  const [src,setSrc]=useState(null);
+  useEffect(()=>{ let vivo=true; (async()=>{ try{ const cv=await generarAfiche({...post,whatsapp:"",phone:""}); if(vivo)setSrc(cv.toDataURL("image/jpeg",0.8)); }catch{} })(); return ()=>{ vivo=false; }; },[post&&post.id]);
+  return src?<img src={src} alt="Afiche" className="w-full rounded-xl" style={{border:`1px solid ${C.line}`}}/>:<div className="w-full rounded-xl flex items-center justify-center text-xs" style={{aspectRatio:"4/5",background:C.surface,color:C.muted}}>Armando el afiche…</div>;
+}
+function RedesAdmin({ cola, posts, recargar }){
+  const [txt,setTxt]=useState({}); const [ocupado,setOcupado]=useState(null); const [msg,setMsg]=useState("");
+  const pend=cola.filter(x=>x.estado==="pendiente"); const hist=cola.filter(x=>x.estado!=="pendiente").slice(0,8);
+  const postDe=(x)=>posts.find(p=>String(p.id)===String(x.post_id));
+  const val=(x,k)=>(txt[x.id]&&txt[x.id][k]!==undefined)?txt[x.id][k]:(k==="fb"?x.texto_fb:x.texto_ig)||"";
+  const edit=(x,k,v)=>setTxt(t=>({...t,[x.id]:{...(t[x.id]||{}),[k]:v}}));
+  const descartar=async(x)=>{ setOcupado(x.id); try{ await ColaStore.update(x.id,{estado:"descartada",detalle:"Descartada por Lili"}); setMsg("Descartada. No se publicó nada."); }catch{ setMsg("No se pudo descartar."); } setOcupado(null); recargar(); };
+  const aprobar=async(x)=>{
+    const post=postDe(x); if(!post){ setMsg("No encuentro la publicación."); return; }
+    setOcupado(x.id); setMsg("");
+    try{
+      const tFb=val(x,"fb"), tIg=val(x,"ig"); let aficheUrl=null;
+      if(CLOUD){
+        const c=await getClient(); const cv=await generarAfiche({...post,whatsapp:"",phone:""});
+        const blob=await new Promise(r=>cv.toBlob(r,"image/jpeg",0.9));
+        const nombre=`afiches/${post.id}.jpg`; const up=await c.storage.from("fotos").upload(nombre,blob,{contentType:"image/jpeg",upsert:true}); if(up.error)throw up.error;
+        aficheUrl=c.storage.from("fotos").getPublicUrl(nombre).data.publicUrl;
+        await ColaStore.update(x.id,{afiche_url:aficheUrl,texto_fb:tFb,texto_ig:tIg});
+        const ses=(await c.auth.getSession()).data.session;
+        const r=await fetch("/api/publicar-redes",{method:"POST",headers:{"content-type":"application/json",authorization:`Bearer ${ses&&ses.access_token}`},body:JSON.stringify({id:x.id})});
+        const j=await r.json().catch(()=>({}));
+        setMsg(j.ok?(j.prueba?"Prueba lista: no se publicó nada real.":"Publicada en Facebook e Instagram ✓"):("No se pudo publicar: "+((j.errores&&j.errores.join(" · "))||j.error||"error")));
+      } else { await ColaStore.update(x.id,{estado:"publicada",detalle:"MODO LOCAL: no se publicó nada",texto_fb:tFb,texto_ig:tIg}); setMsg("Modo local: no se publicó nada real."); }
+    }catch(e){ setMsg("No se pudo publicar. No se publicó nada."); }
+    setOcupado(null); recargar();
+  };
+  return (<div className="space-y-3 mb-2">
+    <div className="rounded-2xl p-3 text-[12px]" style={{background:"#EAF6F2",border:`1px solid ${C.line}`,color:C.ink}}>Se publica <b>solo en la página Mascotas Perdidas Misiones y en @macotasperdidasmisiones</b>. Nunca en grupos, sin teléfonos y sin promoción paga. Revisá el afiche y los textos; los podés corregir antes de aprobar.</div>
+    {msg&&<div className="rounded-2xl p-3 text-[12px] font-bold" style={{background:C.surface,border:`1px solid ${C.line}`}}>{msg}</div>}
+    {pend.length===0?<Empty text="No hay mascotas esperando tu OK. Cuando alguien publique una, te aviso por WhatsApp y aparece acá."/>:pend.map(x=>{ const p=postDe(x); return (
+      <div key={x.id} className="rounded-2xl p-3" style={{background:C.surface,border:`1px solid ${C.line}`}}>
+        <div className="font-extrabold text-sm mb-2">{p?`${TYPE[p.type]?TYPE[p.type].label:"Mascota"}: ${p.petName||p.species} · ${ubicTxt(p)}`:"Publicación no encontrada"}</div>
+        {p&&<div className="max-w-[260px] mx-auto mb-3"><AficheVista post={p}/></div>}
+        <div className="text-[11px] font-bold mb-1" style={{color:C.muted}}>Texto para Facebook</div>
+        <textarea value={val(x,"fb")} onChange={e=>edit(x,"fb",e.target.value)} rows={5} className="inp w-full mb-2" style={{fontSize:13}}/>
+        <div className="text-[11px] font-bold mb-1" style={{color:C.muted}}>Texto para Instagram</div>
+        <textarea value={val(x,"ig")} onChange={e=>edit(x,"ig",e.target.value)} rows={6} className="inp w-full mb-2" style={{fontSize:13}}/>
+        <div className="flex gap-2">
+          <button disabled={ocupado===x.id||!p} onClick={()=>aprobar(x)} className="flex-1 py-2.5 rounded-xl text-sm font-bold text-white" style={{background:C.found,opacity:ocupado===x.id?0.6:1}}>{ocupado===x.id?"Publicando…":"Aprobar y publicar"}</button>
+          <button disabled={ocupado===x.id} onClick={()=>descartar(x)} className="px-4 py-2.5 rounded-xl text-sm font-bold" style={{background:"#fff",border:`1px solid ${C.line}`,color:C.muted}}>Descartar</button>
+        </div>
+      </div>); })}
+    {hist.length>0&&<div className="rounded-2xl p-3" style={{background:C.surface,border:`1px solid ${C.line}`}}><div className="text-[11px] font-bold mb-1" style={{color:C.muted}}>Últimas resueltas</div>{hist.map(x=>{ const p=postDe(x); return <div key={x.id} className="text-[12px] py-0.5">{x.estado==="publicada"?"✅":x.estado==="descartada"?"🚫":"⚠️"} {p?(p.petName||p.species):x.post_id} · {x.estado}{x.detalle?` · ${x.detalle}`:""}</div>; })}</div>}
+  </div>);
+}
