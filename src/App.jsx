@@ -2956,7 +2956,7 @@ function RedesAdmin({ cola, posts, recargar }){
       if(CLOUD){
         const c=await getClient(); const cv=await generarAfiche({...post,whatsapp:"",phone:""});
         const blob=await new Promise(r=>cv.toBlob(r,"image/jpeg",0.9));
-        const nombre=`afiches/${post.id}.jpg`; const up=await c.storage.from("fotos").upload(nombre,blob,{contentType:"image/jpeg",upsert:true}); if(up.error)throw up.error;
+        const nombre=`afiches/${post.id}-${Date.now()}.jpg`; const up=await c.storage.from("fotos").upload(nombre,blob,{contentType:"image/jpeg",upsert:true}); if(up.error)throw up.error;
         aficheUrl=c.storage.from("fotos").getPublicUrl(nombre).data.publicUrl;
         await ColaStore.update(x.id,{afiche_url:aficheUrl,texto_fb:tFb,texto_ig:tIg});
         const ses=(await c.auth.getSession()).data.session;
