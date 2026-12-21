@@ -51,13 +51,23 @@ export default async (request) => {
   const token = env("META_TOKEN"), pageId = env("FB_PAGE_ID"), igId = env("IG_USER_ID");
   if (!token || !pageId || !igId) return json({ error: "Faltan las claves de Meta en Netlify" }, 503);
 
-  const res = { fb: null, ig: null, errores: [] };
-  try { const r = await graph(`${pageId}/photos`, { url: fila.afiche_url, caption: textoFb, published: "true" }, token); res.fb = r.post_id || r.id; }
-  catch (e) { res.errores.push("Facebook: " + e.message); }
-  try {
-    const c = await graph(`${igId}/media`, { image_url: fila.afiche_url, caption: textoIg }, token);
-    const p = await graph(`${igId}/media_publish`, { creation_id: c.id }, token); res.ig = p.id;
-  } catch (e) { res.errores.push("Instagram: " + e.message); }
+  // Si ya salió en una red en un intento anterior, no se repite (evita duplicados).
+  const res = { fb: fila.fb_post_id || null, ig: fila.ig_media_id || null, errores: [] };
+  if (!res.fb) {
+    try {
+      // Con el token del usuario del sistema, Facebook pide el token de la PÁGINA para publicar.
+      const pr = await fetch(`${GRAPH}/${pageId}?fields=access_token&access_token=${encodeURIComponent(token)}`);
+      const pj = await pr.json().catch(() => ({}));
+      if (!pj.access_token) throw new Error((pj.error && pj.error.message) || "No se pudo obtener el acceso de la página");
+      const r = await graph(`${pageId}/photos`, { url: fila.afiche_url, caption: textoFb, published: "true" }, pj.access_token); res.fb = r.post_id || r.id;
+    } catch (e) { res.errores.push("Facebook: " + e.message); }
+  }
+  if (!res.ig) {
+    try {
+      const c = await graph(`${igId}/media`, { image_url: fila.afiche_url, caption: textoIg }, token);
+      const p = await graph(`${igId}/media_publish`, { creation_id: c.id }, token); res.ig = p.id;
+    } catch (e) { res.errores.push("Instagram: " + e.message); }
+  }
 
   const ok = res.fb && res.ig;
   await marcar({ estado: ok ? "publicada" : "error", fb_post_id: res.fb, ig_media_id: res.ig, detalle: res.errores.join(" | ") || null });
