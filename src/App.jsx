@@ -147,6 +147,7 @@ const subirFotos=(c,fotos)=>Promise.all((fotos||[]).map(f=>(f&&f.startsWith("dat
 const sinFotos=(row)=>{ const { fotos, fb_url, huella, ...r }=row; return r; };
 const esErrorFotos=(e)=>!!e&&/fotos|fb_url|huella/i.test(`${e.message||""} ${e.details||""} ${e.hint||""}`);
 /* Publicaciones traídas de Facebook: el contacto es por el posteo original */
+const esPaginaPropia=(u)=>/^https?:\/\/([a-z0-9-]+\.)?facebook\.com\/mascotasperdidasmisiones\/?(\?.*)?$/i.test((u||"").trim());
 const esLinkFb=(u)=>/^https?:\/\/([a-z0-9-]+\.)?(facebook\.com|fb\.com|fb\.me|fb\.watch)\/\S+$/i.test((u||"").trim());
 /* ---------------- Medición de uso (gratis): Google Analytics + tabla "eventos" ----------------
    Cuenta visitas y acciones (sin datos personales). La administradora no se cuenta a sí misma. */
@@ -1206,9 +1207,8 @@ function DetailView({ post, all, go, setStatus, flash, onReport, user, onDelete 
           {post.reward&&!/^\s*(no|ninguna|sin|-|0)\s*$/i.test(post.reward)&&<div className="mt-3 inline-block px-3 py-1 rounded-full text-xs font-bold" style={{background:"#FFF3D6",color:"#8A6A0F"}}>Recompensa: {post.reward}</div>}
         </div>
         {post.fbUrl
-          ? <div className="rounded-2xl p-3.5 mt-3 flex items-center gap-3" style={{background:C.surface,border:`1px solid ${C.line}`}}><FbIcon size={18} color="#1877F2"/><div className="flex-1"><div className="text-[12px] font-bold">Publicado originalmente en Facebook</div><div className="text-[11px]" style={{color:C.muted}}>Escribile a la persona en su publicación original.</div></div></div>
+          ? <div className="rounded-2xl p-3.5 mt-3 flex items-center gap-3" style={{background:C.surface,border:`1px solid ${C.line}`}}><FbIcon size={18} color="#1877F2"/><div className="flex-1"><div className="text-[12px] font-bold">{esPaginaPropia(post.fbUrl)?"Contacto: Mascotas Perdidas Misiones":"Publicado originalmente en Facebook"}</div><div className="text-[11px]" style={{color:C.muted}}>{esPaginaPropia(post.fbUrl)?"Escribinos por mensaje a nuestra página de Facebook.":"Escribile a la persona en su publicación original."}</div></div></div>
           : <div className="rounded-2xl p-3.5 mt-3 flex items-center gap-3" style={{background:C.surface,border:`1px solid ${C.line}`}}><Shield size={18} color={C.brand}/><div className="flex-1"><div className="text-[12px] font-bold">Contacto: {post.contactName}</div><div className="text-[11px]" style={{color:C.muted}}>{maskPhone(post.whatsapp)} — protegido</div></div></div>}
-        {post.fbUrl&&<div className="mt-3 rounded-2xl overflow-hidden flex justify-center" style={{background:C.surface,border:`1px solid ${C.line}`}}><iframe title="Publicación original en Facebook" src={`https://www.facebook.com/plugins/post.php?href=${encodeURIComponent(post.fbUrl)}&show_text=true&width=500`} width="100%" height="520" style={{border:"none",overflow:"hidden",maxWidth:500}} scrolling="no" frameBorder="0" loading="lazy" allow="encrypted-media"></iframe></div>}
         {post.fbUrl&&<a href={post.fbUrl} target="_blank" rel="noreferrer" onClick={()=>registrarEvento("contacto_facebook",{post_id:post.id,barrio:post.barrio})} className="mt-3 w-full py-3.5 rounded-2xl font-bold text-white flex items-center justify-center gap-2" style={{background:"#1877F2"}}><FbIcon size={18} color="#fff"/> Contactar en Facebook</a>}
         {telValido(post.whatsapp)&&<button onClick={wa} className="mt-3 w-full py-3.5 rounded-2xl font-bold text-white flex items-center justify-center gap-2" style={{background:C.found}}><Phone size={18}/> Contactar por WhatsApp</button>}
 
